@@ -1,3 +1,4 @@
+
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
@@ -10,26 +11,41 @@ Expérience : lentille gravitationnelle autour d'un objet de Kerr.
 
 Rôle
 ----
-Banc d'essai et de validation de la propagation des géodésiques
-nulles avant connexion aux sondes A/B/C.
+Banc d'essai de la propagation des géodésiques nulles.
 
-Ce module ne contient aucune nouvelle loi physique :
-il orchestre les interfaces existantes de
+Ce module orchestre les interfaces existantes de :
 
-    kno.spacetime.kerr
+    kno.spacetime.kerr_metric
     kno.propagation.null_geodesics
 
-et sépare explicitement :
+Il distingue explicitement :
 
-    - résultat numérique ;
-    - référence analytique faible champ ;
-    - échec de propagation.
+    - les paramètres géométriques ;
+    - les états intégrés ;
+    - les déflexions numériques ;
+    - les références analytiques faible champ ;
+    - les échecs de propagation ou de mesure.
 
-Limitation actuelle
--------------------
+Périmètre
+---------
 Le propagateur utilisé est spécialisé aux rayons équatoriaux.
-Cette expérience ne constitue donc pas encore une simulation
-générale de lentille gravitationnelle tridimensionnelle dans Kerr.
+
+Cette expérience ne constitue donc pas une simulation générale
+de lentille gravitationnelle tridimensionnelle dans Kerr.
+
+Convention
+----------
+    coordonnées : (t, r, theta, phi)
+    signature   : (-, +, +, +)
+    unités      : G = c = 1
+
+Important
+---------
+Une trajectoire intégrée avec succès n'est pas nécessairement
+suffisamment asymptotique pour permettre une mesure fiable
+de la déflexion.
+
+La mesure est donc confiée à compute_deflection().
 """
 
 from __future__ import annotations
@@ -38,6 +54,11 @@ from typing import Sequence
 
 import numpy as np
 
+from kno.spacetime.kerr_metric import (
+    KerrParameters,
+    outer_horizon_radius,
+)
+
 from kno.propagation.null_geodesics import (
     GeodesicError,
     compute_deflection,
@@ -45,17 +66,13 @@ from kno.propagation.null_geodesics import (
     make_ray_from_impact_parameter,
     weak_field_deflection,
 )
-from kno.spacetime.kerr import (
-    KerrParameters,
-    outer_horizon_radius,
-)
 
 
 def print_header(params: KerrParameters) -> None:
     """
     Affiche les paramètres de la géométrie étudiée.
     """
-    r_plus = outer_horizon_radius(params)
+    r_plus = float(outer_horizon_radius(params))
 
     print("=" * 72)
     print("  KERR NEUTRON OBSERVATORY — Lentille gravitationnelle")
@@ -68,6 +85,25 @@ def print_header(params: KerrParameters) -> None:
     print()
 
 
+def _is_schwarzschild(params: KerrParameters) -> bool:
+    """
+    Indique si le paramètre de rotation est nul.
+    """
+    return bool(float(params.a) == 0.0)
+
+
+def _format_number(value: float, precision: int = 8) -> str:
+    """
+    Formate une valeur numérique finie.
+    """
+    value = float(value)
+
+    if not np.isfinite(value):
+        return "—"
+
+    return f"{value:.{precision}f}"
+
+
 def run_deflection_table(
     params: KerrParameters,
     impact_parameters: Sequence[float] | None = None,
@@ -76,14 +112,13 @@ def run_deflection_table(
     lambda_max: float = 1000.0,
 ) -> None:
     """
-    Affiche les déflexions numériques pour une série de b.
+    Affiche les déflexions numériques pour une série de paramètres
+    d'impact.
 
-    Pour Schwarzschild (a=0), la référence faible champ est
-    affichée séparément.
+    La référence faible champ est affichée uniquement pour
+    Schwarzschild.
 
-    Un rayon qui ne ressort pas ou qui ne retrouve pas une
-    région suffisamment asymptotique est signalé comme échec
-    de propagation, et non comme une valeur numérique nulle.
+    Un échec de propagation ou de mesure est explicitement signalé.
     """
     if impact_parameters is None:
         impact_parameters = (
@@ -108,10 +143,15 @@ def run_deflection_table(
     )
     print("-" * 72)
 
-    for b in impact_parameters:
-        b = float(b)
-
+    for impact_parameter in impact_parameters:
         try:
+            b = float(impact_parameter)
+
+            if not np.isfinite(b):
+                raise GeodesicError(
+                    "Le paramètre d'impact doit être fini."
+                )
+
             delta = compute_deflection(
                 params,
                 b,
@@ -119,7 +159,12 @@ def run_deflection_table(
                 lambda_max=lambda_max,
             )
 
-            if params.a == 0.0:
+            if not np.isfinite(delta):
+                raise GeodesicError(
+                    "La déflexion calculée n'est pas finie."
+                )
+
+            if _is_schwarzschild(params):
                 reference = weak_field_deflection(
                     params.M,
                     b,
@@ -136,17 +181,21 @@ def run_deflection_table(
                 f"{'OK':>12}"
             )
 
-        except GeodesicError as exc:
+        except (GeodesicError, ValueError, TypeError) as exc:
+            try:
+                b_text = f"{float(impact_parameter):8.2f}"
+            except (ValueError, TypeError):
+                b_text = f"{'INVALIDE':>8}"
+
             print(
-                f"{b:8.2f}  "
+                f"{b_text}  "
                 f"{'—':>14}  "
                 f"{'—':>12}  "
                 f"{'—':>14}  "
                 f"{'ÉCHEC':>12}"
             )
-            print(
-                f"           raison : {exc}"
-            )
+
+            print(f"           raison : {exc}")
 
     print()
 
@@ -160,6 +209,12 @@ def run_single_ray_info(
 ) -> None:
     """
     Affiche les informations détaillées d'un rayon.
+
+    L'intégration et la mesure de déflexion sont traitées
+    séparément.
+
+    La variation azimutale brute n'est pas assimilée directement
+    à une déflexion asymptotique.
     """
     print(
         f"--- Rayon unique : b = {b:g}, "
@@ -173,27 +228,33 @@ def run_single_ray_info(
             r_start=r_start,
         )
 
-        print(
-            f"  Position initiale : "
-            f"r = {ray.position[1]:.6f}, "
-            f"theta = {ray.position[2]:.6f}"
-        )
+    except (GeodesicError, ValueError, TypeError) as exc:
+        print(f"  Construction impossible : {exc}")
+        print()
+        return
 
-        print(
-            f"  k^r (entrant)     : "
-            f"{ray.wave_vector[1]:.8e}"
-        )
+    print(
+        f"  Position initiale : "
+        f"r = {ray.position[1]:.6f}, "
+        f"theta = {ray.position[2]:.6f}"
+    )
 
-        print(
-            f"  k^t               : "
-            f"{ray.wave_vector[0]:.8e}"
-        )
+    print(
+        f"  k^r initial       : "
+        f"{ray.wave_vector[1]:.8e}"
+    )
 
-        print(
-            f"  k^phi             : "
-            f"{ray.wave_vector[3]:.8e}"
-        )
+    print(
+        f"  k^t initial       : "
+        f"{ray.wave_vector[0]:.8e}"
+    )
 
+    print(
+        f"  k^phi initial     : "
+        f"{ray.wave_vector[3]:.8e}"
+    )
+
+    try:
         lambdas, trajectory = integrate_null_geodesic(
             params,
             ray,
@@ -203,70 +264,91 @@ def run_single_ray_info(
             atol=1e-8,
         )
 
-        delta_phi = (
-            trajectory[-1, 3]
-            - trajectory[0, 3]
-        )
+    except GeodesicError as exc:
+        print(f"  Échec d'intégration : {exc}")
+        print()
+        return
 
-        delta = delta_phi - np.pi
-
+    if trajectory.ndim != 2 or trajectory.shape[1] != 8:
         print(
-            f"  Points intégrés   : "
-            f"{len(lambdas)}"
+            "  Échec : forme inattendue du tableau de trajectoire."
+        )
+        print()
+        return
+
+    if trajectory.shape[0] == 0:
+        print("  Échec : trajectoire vide.")
+        print()
+        return
+
+    final_state = trajectory[-1]
+
+    print()
+    print("  Résultat de l'intégration")
+    print("  -------------------------")
+
+    print(f"  Points intégrés   : {len(lambdas)}")
+    print(f"  λ final           : {lambdas[-1]:.8f}")
+    print(f"  r final           : {final_state[1]:.8f}")
+    print(f"  theta final       : {final_state[2]:.8f}")
+    print(f"  phi final         : {final_state[3]:.8f}")
+    print(f"  k^r final         : {final_state[5]:.8e}")
+
+    if final_state[5] > 0.0:
+        print("  Direction finale  : sortante")
+    elif final_state[5] < 0.0:
+        print("  Direction finale  : entrante")
+    else:
+        print("  Direction finale  : radiale nulle")
+
+    print()
+    print("  Mesure de déflexion")
+    print("  -------------------")
+
+    try:
+        delta = compute_deflection(
+            params,
+            b,
+            r_start=r_start,
+            lambda_max=lambda_max,
         )
 
+        print(f"  Déflexion numérique : {delta:.10f} rad")
         print(
-            f"  λ final            : "
-            f"{lambdas[-1]:.8f}"
+            f"  Déflexion numérique : "
+            f"{np.degrees(delta):.8f} degrés"
         )
 
-        print(
-            f"  r final             : "
-            f"{trajectory[-1, 1]:.8f}"
-        )
-
-        print(
-            f"  k^r final           : "
-            f"{trajectory[-1, 5]:.8e}"
-        )
-
-        print(
-            f"  Δphi                : "
-            f"{delta_phi:.8f} rad"
-        )
-
-        print(
-            f"  Déflexion δ         : "
-            f"{delta:.8f} rad"
-        )
-
-        if params.a == 0.0:
+        if _is_schwarzschild(params):
             reference = weak_field_deflection(
                 params.M,
                 b,
             )
 
             print(
-                f"  Référence faible    : "
-                f"{reference:.8f} rad"
+                f"  Référence faible     : "
+                f"{reference:.10f} rad"
             )
 
             print(
-                f"  Écart numérique     : "
+                f"  Écart numérique      : "
                 f"{delta - reference:+.8e} rad"
             )
+        else:
+            print(
+                "  Référence faible     : "
+                "non calculée pour Kerr rotatif"
+            )
 
-    except GeodesicError as exc:
-        print(
-            f"  Échec de propagation : {exc}"
-        )
+    except (GeodesicError, ValueError, TypeError) as exc:
+        print(f"  Mesure indisponible : {exc}")
 
     print()
 
 
 def run_schwarzschild_experiment() -> None:
     """
-    Expérience de référence a=0.
+    Expérience de référence Schwarzschild : a = 0.
     """
     params = KerrParameters(
         M=1.0,
@@ -291,11 +373,10 @@ def run_schwarzschild_experiment() -> None:
 
 def run_kerr_experiment() -> None:
     """
-    Expérience avec rotation a=0.8M.
+    Expérience Kerr avec rotation a = 0.8 M.
 
-    La comparaison avec la formule faible champ de Schwarzschild
-    n'est volontairement pas affichée ici : cette formule n'est
-    pas une référence analytique directe pour le cas Kerr rotatif.
+    La référence faible champ Schwarzschild n'est pas utilisée
+    comme référence analytique du cas rotatif.
     """
     params = KerrParameters(
         M=1.0,
