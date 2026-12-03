@@ -10,19 +10,23 @@ Canaux implémentés :
 - dépolarisation.
 
 Convention générale :
+
     E(rho) = sum_k K_k rho K_k†
 
 Condition de préservation de la trace :
+
     sum_k K_k† K_k = I
 
-Pour le déphasage pur, les populations dans la base
-computationnelle sont préservées tandis que les cohérences
-hors diagonale sont multipliées par (1 - p).
+Déphasage pur :
+- les populations dans la base computationnelle sont préservées ;
+- les cohérences hors diagonale sont multipliées par (1-p).
 
-Pour l'amortissement d'amplitude, |1> est l'état excité
-et |0> l'état fondamental.
+Amortissement d'amplitude :
+- |1> est l'état excité ;
+- |0> est l'état fondamental.
 
-Pour la dépolarisation :
+Dépolarisation :
+
     E(rho) = (1-p)rho
              + p/3 (X rho X + Y rho Y + Z rho Z)
 
@@ -41,6 +45,9 @@ Ce module ne modélise pas :
 
 from __future__ import annotations
 
+from numbers import Real
+from typing import Sequence
+
 import numpy as np
 from numpy.typing import NDArray
 
@@ -53,12 +60,15 @@ class DecoherenceError(ValueError):
 
 
 def _finite_real(value: float, name: str) -> float:
-    try:
-        result = float(value)
-    except (TypeError, ValueError) as exc:
+    """Valide un scalaire réel fini."""
+    if isinstance(value, (bool, np.bool_)) or not isinstance(
+        value, (Real, np.integer, np.floating)
+    ):
         raise DecoherenceError(
-            f"{name} doit être une valeur réelle."
-        ) from exc
+            f"{name} doit être une valeur réelle scalaire."
+        )
+
+    result = float(value)
 
     if not np.isfinite(result):
         raise DecoherenceError(
@@ -72,6 +82,7 @@ def _validate_probability(
     probability: float,
     name: str = "probability",
 ) -> float:
+    """Valide une probabilité appartenant à [0, 1]."""
     probability = _finite_real(probability, name)
 
     if not 0.0 <= probability <= 1.0:
@@ -83,6 +94,7 @@ def _validate_probability(
 
 
 def _validate_tolerance(tolerance: float) -> float:
+    """Valide une tolérance numérique strictement positive."""
     tolerance = _finite_real(tolerance, "tolerance")
 
     if tolerance <= 0.0:
@@ -97,8 +109,12 @@ def _as_matrix(
     matrix: NDArray,
     name: str = "density_matrix",
 ) -> ComplexMatrix:
+    """Convertit et valide une matrice complexe finie."""
     try:
-        result = np.asarray(matrix, dtype=np.complex128)
+        result = np.asarray(
+            matrix,
+            dtype=np.complex128,
+        )
     except (TypeError, ValueError) as exc:
         raise DecoherenceError(
             f"{name} doit contenir des valeurs numériques."
@@ -141,8 +157,8 @@ def validate_density_matrix(
     Conditions :
     - matrice carrée ;
     - hermiticité ;
-    - trace égale à 1 ;
-    - positivité semi-définie.
+    - trace réelle égale à 1 ;
+    - positivité semi-définie à la tolérance numérique près.
 
     Une symétrisation corrige uniquement les écarts numériques
     compatibles avec la tolérance fournie.
@@ -151,46 +167,79 @@ def validate_density_matrix(
 
     rho = _as_matrix(density_matrix)
 
-    if not np.allclose(
-        rho,
-        rho.conj().T,
-        atol=tolerance,
-        rtol=tolerance,
-    ):
+    hermiticity_error = float(
+        np.linalg.norm(
+            rho - rho.conj().T,
+            ord="fro",
+        )
+    )
+
+    if hermiticity_error > tolerance:
         raise DecoherenceError(
-            "La matrice de densité doit être hermitienne."
+            "La matrice de densité doit être hermitienne : "
+            f"erreur={hermiticity_error:.3e}."
         )
 
     rho = 0.5 * (rho + rho.conj().T)
 
-    if not np.isclose(
-        np.trace(rho),
-        1.0,
-        atol=tolerance,
-        rtol=tolerance,
+    trace = np.trace(rho)
+
+    if (
+        abs(trace.imag) > tolerance
+        or not np.isclose(
+            trace.real,
+            1.0,
+            atol=tolerance,
+            rtol=tolerance,
+        )
     ):
         raise DecoherenceError(
-            "La trace doit être égale à 1."
+            "La trace doit être réelle et égale à 1."
         )
 
     eigenvalues = np.linalg.eigvalsh(rho)
 
-    if float(np.min(eigenvalues)) < -tolerance:
+    minimum_eigenvalue = float(np.min(eigenvalues))
+
+    if minimum_eigenvalue < -tolerance:
         raise DecoherenceError(
-            "La matrice de densité doit être "
-            "positive semi-définie."
+            "La matrice de densité doit être positive "
+            "semi-définie : "
+            f"valeur propre minimale={minimum_eigenvalue:.3e}."
         )
 
-    return rho
+    return np.array(
+        rho,
+        dtype=np.complex128,
+        copy=True,
+    )
 
 
 def _validate_kraus_operators(
-    kraus_operators: tuple[NDArray, ...],
+    kraus_operators: Sequence[NDArray],
     dimension: int,
     tolerance: float,
 ) -> tuple[ComplexMatrix, ...]:
     """Valide les opérateurs de Kraus et leur complétude."""
-    if not kraus_operators:
+    tolerance = _validate_tolerance(tolerance)
+
+    if (
+        isinstance(dimension, (bool, np.bool_))
+        or not isinstance(dimension, (int, np.integer))
+        or dimension < 1
+    ):
+        raise DecoherenceError(
+            "dimension doit être un entier strictement positif."
+        )
+
+    try:
+        inputs = tuple(kraus_operators)
+    except TypeError as exc:
+        raise DecoherenceError(
+            "kraus_operators doit être une séquence."
+        ) from exc
+
+    if not inputs:
         raise DecoherenceError(
             "Au moins un opérateur de Kraus est requis."
         )
@@ -202,7 +251,7 @@ def _validate_kraus_operators(
         dtype=np.complex128,
     )
 
-    for index, operator in enumerate(kraus_operators):
+    for index, operator in enumerate(inputs):
         k = _as_matrix(
             operator,
             f"kraus_operators[{index}]",
@@ -210,8 +259,8 @@ def _validate_kraus_operators(
 
         if k.shape != (dimension, dimension):
             raise DecoherenceError(
-                "Tous les opérateurs de Kraus doivent avoir "
-                "la dimension de la matrice de densité."
+                f"L'opérateur de Kraus {index} doit avoir "
+                f"la dimension {(dimension, dimension)}."
             )
 
         operators.append(k)
@@ -222,15 +271,18 @@ def _validate_kraus_operators(
         dtype=np.complex128,
     )
 
-    if not np.allclose(
-        completeness,
-        identity,
-        atol=tolerance,
-        rtol=tolerance,
-    ):
+    completeness_error = float(
+        np.linalg.norm(
+            completeness - identity,
+            ord="fro",
+        )
+    )
+
+    if completeness_error > tolerance:
         raise DecoherenceError(
             "Les opérateurs ne satisfont pas la condition "
-            "de préservation de la trace."
+            "de préservation de la trace : "
+            f"erreur={completeness_error:.3e}."
         )
 
     return tuple(operators)
@@ -265,11 +317,16 @@ def apply_kraus_channel(
 
     result = 0.5 * (result + result.conj().T)
 
-    if not np.isclose(
-        np.trace(result),
-        1.0,
-        atol=10.0 * tolerance,
-        rtol=10.0 * tolerance,
+    trace = np.trace(result)
+
+    if (
+        abs(trace.imag) > 10.0 * tolerance
+        or not np.isclose(
+            trace.real,
+            1.0,
+            atol=10.0 * tolerance,
+            rtol=10.0 * tolerance,
+        )
     ):
         raise DecoherenceError(
             "Le canal n'a pas préservé la trace."
@@ -282,7 +339,11 @@ def apply_kraus_channel(
             "Le résultat n'est pas positif semi-défini."
         )
 
-    return result
+    return np.array(
+        result,
+        dtype=np.complex128,
+        copy=True,
+    )
 
 
 def phase_damping_operators(
@@ -294,6 +355,7 @@ def phase_damping_operators(
     Les populations sont préservées.
 
     Les cohérences hors diagonale sont multipliées par :
+
         (1 - probability)
     """
     p = _validate_probability(probability)
@@ -413,6 +475,8 @@ def apply_dephasing(
     tolerance: float = 1e-10,
 ) -> ComplexMatrix:
     """Applique un déphasage pur à un qubit."""
+    tolerance = _validate_tolerance(tolerance)
+
     rho = validate_density_matrix(
         density_matrix,
         tolerance,
@@ -438,6 +502,8 @@ def apply_amplitude_damping(
     tolerance: float = 1e-10,
 ) -> ComplexMatrix:
     """Applique l'amortissement d'amplitude à un qubit."""
+    tolerance = _validate_tolerance(tolerance)
+
     rho = validate_density_matrix(
         density_matrix,
         tolerance,
@@ -464,6 +530,8 @@ def apply_depolarizing(
     tolerance: float = 1e-10,
 ) -> ComplexMatrix:
     """Applique la dépolarisation à un qubit."""
+    tolerance = _validate_tolerance(tolerance)
+
     rho = validate_density_matrix(
         density_matrix,
         tolerance,
@@ -492,7 +560,7 @@ def purity(
 
         P(rho) = Tr(rho²)
 
-    Pour une matrice de densité valide :
+    Pour une matrice de densité de dimension d :
         1/d <= P <= 1
     """
     rho = validate_density_matrix(
@@ -523,7 +591,12 @@ def coherence_norm(
 
     off_diagonal = rho - np.diag(np.diag(rho))
 
-    return float(np.linalg.norm(off_diagonal, ord="fro"))
+    return float(
+        np.linalg.norm(
+            off_diagonal,
+            ord="fro",
+        )
+    )
 
 
 def run_self_tests() -> None:
@@ -573,6 +646,25 @@ def run_self_tests() -> None:
         atol=tolerance,
     )
 
+    # Les populations sont préservées pour plusieurs valeurs de p.
+    for probability in (0.0, 0.25, 0.5, 0.9, 1.0):
+        result = apply_dephasing(
+            rho_plus,
+            probability,
+        )
+
+        assert np.allclose(
+            np.diag(result),
+            np.diag(rho_plus),
+            atol=tolerance,
+        )
+
+        assert np.allclose(
+            result[0, 1],
+            (1.0 - probability) * rho_plus[0, 1],
+            atol=tolerance,
+        )
+
     # Amortissement complet : |1> devient |0>.
     excited_state = np.array(
         [
@@ -613,6 +705,26 @@ def run_self_tests() -> None:
         atol=tolerance,
     )
 
+    # Amortissement partiel : population excitée multipliée par 1-gamma.
+    gamma = 0.4
+
+    partial_damping = apply_amplitude_damping(
+        rho_plus,
+        gamma,
+    )
+
+    assert np.isclose(
+        partial_damping[1, 1],
+        0.5 * (1.0 - gamma),
+        atol=tolerance,
+    )
+
+    assert np.isclose(
+        partial_damping[0, 0],
+        0.5 + 0.5 * gamma,
+        atol=tolerance,
+    )
+
     # Dépolarisation complète : I/2.
     depolarized = apply_depolarizing(
         excited_state,
@@ -630,11 +742,33 @@ def run_self_tests() -> None:
         atol=tolerance,
     )
 
+    # Dépolarisation nulle : état inchangé.
+    assert np.allclose(
+        apply_depolarizing(rho_plus, 0.0),
+        rho_plus,
+        atol=tolerance,
+    )
+
+    # Vérification de la contraction des cohérences sous dépolarisation.
+    p = 0.3
+
+    depolarized_plus = apply_depolarizing(
+        rho_plus,
+        p,
+    )
+
+    assert np.allclose(
+        depolarized_plus[0, 1],
+        (1.0 - 4.0 * p / 3.0) * rho_plus[0, 1],
+        atol=tolerance,
+    )
+
     # Préservation de la trace et de la positivité.
     for result in (
         dephasing_full,
         damped,
         depolarized,
+        partial_damping,
     ):
         assert np.isclose(
             np.trace(result),
@@ -646,15 +780,21 @@ def run_self_tests() -> None:
             np.min(np.linalg.eigvalsh(result))
         ) >= -tolerance
 
-    # La pureté ne peut pas augmenter dans ces exemples
-    # de canaux appliqués à l'état pur |+>.
-    assert purity(dephasing_full) < purity(rho_plus)
-    assert purity(depolarized) < purity(rho_plus)
+    # Pureté : déphasage maximal de |+> produit I/2.
+    assert np.isclose(
+        purity(dephasing_full),
+        0.5,
+        atol=tolerance,
+    )
 
-    # La norme de cohérence diminue sous déphasage.
-    assert coherence_norm(
-        dephasing_full
-    ) < coherence_norm(rho_plus)
+    assert np.isclose(
+        purity(rho_plus),
+        1.0,
+        atol=tolerance,
+    )
+
+    # Norme des cohérences : déphasage maximal les annule.
+    assert coherence_norm(dephasing_full) < tolerance
 
     # Vérification de la complétude des opérateurs.
     for operators in (
@@ -667,7 +807,10 @@ def run_self_tests() -> None:
                 operator.conj().T @ operator
                 for operator in operators
             ),
-            np.zeros((2, 2), dtype=np.complex128),
+            np.zeros(
+                (2, 2),
+                dtype=np.complex128,
+            ),
         )
 
         assert np.allclose(
@@ -714,6 +857,31 @@ def run_self_tests() -> None:
     else:
         raise AssertionError(
             "Une matrice non positive aurait dû être rejetée."
+        )
+
+    # Rejet des booléens comme probabilités.
+    try:
+        apply_dephasing(rho_plus, True)
+    except DecoherenceError:
+        pass
+    else:
+        raise AssertionError(
+            "Un booléen aurait dû être rejeté comme probabilité."
+        )
+
+    # Rejet d'une complétude incorrecte.
+    try:
+        apply_kraus_channel(
+            rho_plus,
+            (
+                2.0 * np.eye(2, dtype=np.complex128),
+            ),
+        )
+    except DecoherenceError:
+        pass
+    else:
+        raise AssertionError(
+            "Des opérateurs non préservant la trace auraient dû être rejetés."
         )
 
 
