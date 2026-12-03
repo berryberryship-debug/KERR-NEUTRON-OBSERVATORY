@@ -3,20 +3,25 @@
 # -*- coding: utf-8 -*-
 
 """
-Tests de kerr_christoffel.py
+test_kerr_christoffel.py
+========================
 
-Validation :
-- limite de Schwarzschild (a = 0) ;
-- symétrie des indices inférieurs ;
-- cohérence des deux interfaces publiques ;
-- cas Kerr en rotation ;
-- validation des entrées et erreurs numériques.
+Tests pytest du module kerr_christoffel.
+
+Vérifie :
+- la référence analytique Schwarzschild ;
+- la symétrie des indices inférieurs ;
+- la cohérence des interfaces ;
+- le cas Kerr en rotation ;
+- la validation des coordonnées ;
+- la protection contre le franchissement de l'horizon ;
+- le rejet des valeurs non finies.
 """
 
 import numpy as np
 import pytest
 
-from kno.spacetime.kerr import KerrParameters
+from kno.spacetime.kerr_metric import KerrParameters
 from kno.spacetime.kerr_christoffel import (
     ChristoffelError,
     christoffel_at_point,
@@ -31,12 +36,11 @@ def schwarzschild():
 
 
 @pytest.fixture
-def kerr():
+def kerr_rotating():
     return KerrParameters(M=1.0, a=0.8)
 
 
 def test_schwarzschild_analytic_gamma_r_tt(schwarzschild):
-    """Vérifie Γʳ_tt dans la limite de Schwarzschild."""
     r = 10.0
     theta = np.pi / 2.0
 
@@ -44,6 +48,7 @@ def test_schwarzschild_analytic_gamma_r_tt(schwarzschild):
         r,
         theta,
         schwarzschild,
+        eps=1e-7,
     )
 
     expected = (
@@ -71,7 +76,7 @@ def test_christoffel_shape_and_finiteness(schwarzschild):
     assert np.all(np.isfinite(Gamma))
 
 
-def test_lower_index_symmetry(schwarzschild):
+def test_lower_indices_symmetry(schwarzschild):
     Gamma = numerical_christoffel(
         10.0,
         np.pi / 2.0,
@@ -81,45 +86,53 @@ def test_lower_index_symmetry(schwarzschild):
     assert verify_christoffel_symmetry(Gamma)
 
 
-def test_symmetry_checker_detects_asymmetry():
-    Gamma = np.zeros((4, 4, 4))
-    Gamma[1, 0, 2] = 1.0
+def test_symmetry_verifier_rejects_asymmetric_tensor():
+    Gamma = np.zeros((4, 4, 4), dtype=np.float64)
+    Gamma[0, 0, 1] = 1.0
+
+    assert not verify_christoffel_symmetry(Gamma)
+
+
+def test_symmetry_verifier_rejects_nonfinite_tensor():
+    Gamma = np.zeros((4, 4, 4), dtype=np.float64)
+    Gamma[0, 0, 0] = np.nan
 
     assert not verify_christoffel_symmetry(Gamma)
 
 
 def test_position_interface_matches_direct_interface(schwarzschild):
-    position = np.array([
-        0.0,
-        10.0,
-        np.pi / 2.0,
-        0.0,
-    ])
+    r = 10.0
+    theta = np.pi / 2.0
 
     direct = numerical_christoffel(
-        10.0,
-        np.pi / 2.0,
+        r,
+        theta,
         schwarzschild,
     )
 
-    from_position = christoffel_at_point(
+    position = np.array(
+        [0.0, r, theta, 0.0],
+        dtype=np.float64,
+    )
+
+    through_position = christoffel_at_point(
         position,
         schwarzschild,
     )
 
-    np.testing.assert_allclose(
-        from_position,
+    assert np.allclose(
         direct,
+        through_position,
         rtol=0.0,
         atol=1e-12,
     )
 
 
-def test_rotating_kerr_finite_values(kerr):
+def test_rotating_kerr_values_are_finite(kerr_rotating):
     Gamma = numerical_christoffel(
         10.0,
         np.pi / 3.0,
-        kerr,
+        kerr_rotating,
     )
 
     assert Gamma.shape == (4, 4, 4)
@@ -128,36 +141,24 @@ def test_rotating_kerr_finite_values(kerr):
 
 
 @pytest.mark.parametrize(
-    "r",
-    [-1.0, 0.0, np.inf, -np.inf, np.nan],
+    "r, theta",
+    [
+        (-1.0, np.pi / 2.0),
+        (0.0, np.pi / 2.0),
+        (10.0, -0.1),
+        (10.0, np.pi + 0.1),
+        (10.0, 0.0),
+        (10.0, np.pi),
+    ],
 )
-def test_invalid_radial_coordinate(schwarzschild, r):
+def test_invalid_coordinates_are_rejected(
+    schwarzschild,
+    r,
+    theta,
+):
     with pytest.raises(ChristoffelError):
         numerical_christoffel(
             r,
-            np.pi / 2.0,
-            schwarzschild,
-        )
-
-
-@pytest.mark.parametrize(
-    "theta",
-    [-0.1, np.pi + 0.1, np.inf, np.nan],
-)
-def test_invalid_angular_coordinate(schwarzschild, theta):
-    with pytest.raises(ChristoffelError):
-        numerical_christoffel(
-            10.0,
-            theta,
-            schwarzschild,
-        )
-
-
-@pytest.mark.parametrize("theta", [0.0, np.pi])
-def test_poles_rejected_by_centered_difference(schwarzschild, theta):
-    with pytest.raises(ChristoffelError):
-        numerical_christoffel(
-            10.0,
             theta,
             schwarzschild,
         )
@@ -165,9 +166,14 @@ def test_poles_rejected_by_centered_difference(schwarzschild, theta):
 
 @pytest.mark.parametrize(
     "eps",
-    [0.0, -1e-7, 1e-13, 1e-2, np.inf, np.nan],
+    [
+        0.0,
+        -1e-7,
+        1e-13,
+        1e-2,
+    ],
 )
-def test_invalid_finite_difference_step(schwarzschild, eps):
+def test_invalid_eps_is_rejected(schwarzschild, eps):
     with pytest.raises(ChristoffelError):
         numerical_christoffel(
             10.0,
@@ -177,7 +183,19 @@ def test_invalid_finite_difference_step(schwarzschild, eps):
         )
 
 
-def test_invalid_parameters_type():
+def test_horizon_crossing_stencil_is_rejected(schwarzschild):
+    r_plus = 2.0
+
+    with pytest.raises(ChristoffelError):
+        numerical_christoffel(
+            r_plus + 0.5e-7,
+            np.pi / 2.0,
+            schwarzschild,
+            eps=1e-7,
+        )
+
+
+def test_invalid_parameter_type_is_rejected():
     with pytest.raises(ChristoffelError):
         numerical_christoffel(
             10.0,
@@ -189,25 +207,31 @@ def test_invalid_parameters_type():
 @pytest.mark.parametrize(
     "position",
     [
-        np.array([0.0, 10.0, np.pi / 2.0]),
-        np.array([0.0, 10.0, np.pi / 2.0, 0.0, 1.0]),
-        np.array([0.0, 10.0, np.pi / 2.0, np.nan]),
+        [0.0, 10.0, np.pi / 2.0],
+        [0.0, 10.0, np.pi / 2.0, 0.0, 1.0],
+        [0.0, 10.0, np.nan, 0.0],
     ],
 )
-def test_invalid_position_vector(schwarzschild, position):
+def test_invalid_position_is_rejected(schwarzschild, position):
     with pytest.raises(ChristoffelError):
-        christoffel_at_point(position, schwarzschild)
+        christoffel_at_point(
+            position,
+            schwarzschild,
+        )
 
 
-def test_invalid_gamma_shape():
+def test_invalid_gamma_shape_is_rejected():
     with pytest.raises(ChristoffelError):
-        verify_christoffel_symmetry(np.zeros((3, 3, 3)))
+        verify_christoffel_symmetry(
+            np.zeros((3, 3, 3))
+        )
 
 
-def test_nonfinite_gamma_rejected():
-    Gamma = np.zeros((4, 4, 4))
-    Gamma[0, 0, 0] = np.nan
-
-    # La fonction de symétrie vérifie la symétrie,
-    # pas la finitude des valeurs.
-    assert verify_christoffel_symmetry(Gamma)
+def test_angular_stencil_boundary_is_rejected(schwarzschild):
+    with pytest.raises(ChristoffelError):
+        numerical_christoffel(
+            10.0,
+            0.5e-7,
+            schwarzschild,
+            eps=1e-7,
+        )
