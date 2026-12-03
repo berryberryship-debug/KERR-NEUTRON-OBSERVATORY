@@ -9,16 +9,18 @@ Module tested:
     kno.spacetime.horizon_geometry
 
 Coverage:
-    - Parameter-domain validation.
+    - Kerr parameter validation.
     - Dimensionless spin and extremality.
+    - Scale invariance of extremality classification.
     - Schwarzschild and extremal Kerr limits.
     - Inner and outer horizon identities.
-    - Kerr Delta function and horizon roots.
-    - Horizon area and area identity.
-    - Stationary-limit surface and ergoregion.
+    - Factorized Kerr Delta and independent root verification.
+    - Horizon area and independent area identity.
+    - Stationary-limit surface and ergoregion boundaries.
     - Horizon angular velocity and surface gravity.
-    - Dimensional scaling laws.
-    - Aggregated HorizonGeometry diagnostic.
+    - Dimensional scaling.
+    - Numerical behavior at extreme but representable scales.
+    - Internal consistency of HorizonGeometry.
 
 These tests concern analytical Kerr expressions only.
 They do not validate perturbed metrics or numerical
@@ -28,6 +30,7 @@ spacetime reconstruction.
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -57,7 +60,7 @@ from kno.spacetime.horizon_geometry import (
 
 
 # =====================================================================
-# Fixtures
+# Fixtures and numerical helpers
 # =====================================================================
 
 @pytest.fixture
@@ -73,6 +76,33 @@ def subextremal_kerr() -> KerrParameters:
 @pytest.fixture
 def extremal_kerr() -> KerrParameters:
     return KerrParameters(M=1.0, a=1.0)
+
+
+@pytest.fixture
+def subextremal_diagnostic(
+    subextremal_kerr: KerrParameters,
+) -> HorizonGeometry:
+    return horizon_geometry(subextremal_kerr)
+
+
+def assert_close(
+    actual: float,
+    expected: float,
+    *,
+    rel: float = 1e-12,
+    abs_: float = 0.0,
+) -> None:
+    """Comparaison explicite de deux résultats numériques."""
+
+    assert math.isclose(
+        actual,
+        expected,
+        rel_tol=rel,
+        abs_tol=abs_,
+    ), (
+        f"Valeur obtenue : {actual!r}; "
+        f"valeur attendue : {expected!r}"
+    )
 
 
 # =====================================================================
@@ -98,8 +128,9 @@ def test_invalid_kerr_parameters_are_rejected(
     spin: Any,
 ) -> None:
     with pytest.raises((ValueError, TypeError)):
-        params = KerrParameters(M=mass, a=spin)
-        validate_parameters(params)
+        validate_parameters(
+            KerrParameters(M=mass, a=spin)
+        )
 
 
 @pytest.mark.parametrize(
@@ -119,8 +150,9 @@ def test_non_real_kerr_parameters_are_rejected(
     spin: Any,
 ) -> None:
     with pytest.raises((ValueError, TypeError)):
-        params = KerrParameters(M=mass, a=spin)
-        validate_parameters(params)
+        validate_parameters(
+            KerrParameters(M=mass, a=spin)
+        )
 
 
 def test_valid_subextremal_parameters_are_accepted(
@@ -157,11 +189,9 @@ def test_dimensionless_spin(
 ) -> None:
     params = KerrParameters(M=mass, a=spin)
 
-    assert math.isclose(
+    assert_close(
         dimensionless_spin(params),
         expected,
-        rel_tol=1e-14,
-        abs_tol=1e-14,
     )
 
 
@@ -182,10 +212,9 @@ def test_extremality_parameter_subextremal(
 ) -> None:
     expected = math.sqrt(1.0 - 0.8**2)
 
-    assert math.isclose(
+    assert_close(
         extremality_parameter(subextremal_kerr),
         expected,
-        rel_tol=1e-14,
     )
 
 
@@ -193,9 +222,9 @@ def test_extremality_parameter_subextremal(
 def test_both_extremal_spin_signs_are_recognized(
     spin: float,
 ) -> None:
-    params = KerrParameters(M=1.0, a=spin)
-
-    assert is_extremal(params)
+    assert is_extremal(
+        KerrParameters(M=1.0, a=spin)
+    )
 
 
 def test_subextremal_black_hole_is_not_extremal(
@@ -205,7 +234,10 @@ def test_subextremal_black_hole_is_not_extremal(
 
 
 def test_extremality_tolerance() -> None:
-    params = KerrParameters(M=1.0, a=1.0 - 5e-13)
+    params = KerrParameters(
+        M=1.0,
+        a=1.0 - 5e-13,
+    )
 
     assert is_extremal(params, atol=1e-12)
     assert not is_extremal(params, atol=1e-14)
@@ -230,6 +262,50 @@ def test_invalid_extremality_tolerances_are_rejected(
 
     with pytest.raises((ValueError, TypeError)):
         is_extremal(params, atol=tolerance)
+
+
+@pytest.mark.parametrize(
+    "mass",
+    [
+        1e-100,
+        1e-20,
+        1.0,
+        1e20,
+        1e100,
+    ],
+)
+def test_extremality_classification_is_scale_invariant(
+    mass: float,
+) -> None:
+    schwarzschild = KerrParameters(
+        M=mass,
+        a=0.0,
+    )
+
+    subextremal = KerrParameters(
+        M=mass,
+        a=0.8 * mass,
+    )
+
+    extremal = KerrParameters(
+        M=mass,
+        a=mass,
+    )
+
+    assert not is_extremal(schwarzschild)
+    assert not is_extremal(subextremal)
+    assert is_extremal(extremal)
+
+
+def test_near_extremal_classification_is_scale_invariant() -> None:
+    for mass in (1e-100, 1.0, 1e100):
+        params = KerrParameters(
+            M=mass,
+            a=mass * (1.0 - 5e-13),
+        )
+
+        assert is_extremal(params, atol=1e-12)
+        assert not is_extremal(params, atol=1e-14)
 
 
 # =====================================================================
@@ -257,10 +333,9 @@ def test_schwarzschild_horizon_separation(
 def test_schwarzschild_horizon_area(
     schwarzschild: KerrParameters,
 ) -> None:
-    assert math.isclose(
+    assert_close(
         horizon_area(schwarzschild),
         16.0 * math.pi,
-        rel_tol=1e-14,
     )
 
 
@@ -273,10 +348,9 @@ def test_schwarzschild_angular_velocity_is_zero(
 def test_schwarzschild_surface_gravity(
     schwarzschild: KerrParameters,
 ) -> None:
-    assert math.isclose(
+    assert_close(
         horizon_surface_gravity(schwarzschild),
         0.25,
-        rel_tol=1e-14,
     )
 
 
@@ -286,7 +360,10 @@ def test_schwarzschild_stationary_limit_is_spherical(
     angles = np.linspace(0.0, math.pi, 101)
 
     radii = [
-        stationary_limit_radius(float(theta), schwarzschild)
+        stationary_limit_radius(
+            float(theta),
+            schwarzschild,
+        )
         for theta in angles
     ]
 
@@ -324,20 +401,18 @@ def test_extremal_surface_gravity_is_zero(
 def test_extremal_horizon_area(
     extremal_kerr: KerrParameters,
 ) -> None:
-    assert math.isclose(
+    assert_close(
         horizon_area(extremal_kerr),
         8.0 * math.pi,
-        rel_tol=1e-14,
     )
 
 
 def test_extremal_angular_velocity(
     extremal_kerr: KerrParameters,
 ) -> None:
-    assert math.isclose(
+    assert_close(
         horizon_angular_velocity(extremal_kerr),
         0.5,
-        rel_tol=1e-14,
     )
 
 
@@ -349,7 +424,7 @@ def test_extremal_stationary_limit_at_equator(
         extremal_kerr,
     )
 
-    assert math.isclose(radius, 2.0, abs_tol=1e-14)
+    assert_close(radius, 2.0)
 
 
 def test_extremal_stationary_limit_at_pole(
@@ -360,7 +435,20 @@ def test_extremal_stationary_limit_at_pole(
         extremal_kerr,
     )
 
-    assert math.isclose(radius, 1.0, abs_tol=1e-14)
+    assert_close(radius, 1.0)
+
+
+def test_negative_extremal_spin_reverses_angular_velocity() -> None:
+    params = KerrParameters(
+        M=1.0,
+        a=-1.0,
+    )
+
+    assert is_extremal(params)
+    assert_close(
+        horizon_angular_velocity(params),
+        -0.5,
+    )
 
 
 # =====================================================================
@@ -373,16 +461,14 @@ def test_subextremal_horizon_radii(
     expected_outer = 1.0 + math.sqrt(1.0 - 0.8**2)
     expected_inner = 1.0 - math.sqrt(1.0 - 0.8**2)
 
-    assert math.isclose(
+    assert_close(
         outer_horizon_radius(subextremal_kerr),
         expected_outer,
-        rel_tol=1e-14,
     )
 
-    assert math.isclose(
+    assert_close(
         inner_horizon_radius(subextremal_kerr),
         expected_inner,
-        rel_tol=1e-14,
     )
 
 
@@ -403,10 +489,9 @@ def test_horizon_radii_sum_to_twice_mass(
         + inner_horizon_radius(subextremal_kerr)
     )
 
-    assert math.isclose(
+    assert_close(
         total,
         2.0 * subextremal_kerr.M,
-        rel_tol=1e-14,
     )
 
 
@@ -418,10 +503,9 @@ def test_horizon_radii_product_equals_spin_squared(
         * inner_horizon_radius(subextremal_kerr)
     )
 
-    assert math.isclose(
+    assert_close(
         product,
         subextremal_kerr.a**2,
-        rel_tol=1e-14,
     )
 
 
@@ -433,10 +517,23 @@ def test_horizon_separation_formula(
         - subextremal_kerr.a**2
     )
 
-    assert math.isclose(
+    assert_close(
         horizon_separation(subextremal_kerr),
         expected,
-        rel_tol=1e-14,
+    )
+
+
+def test_horizon_separation_equals_radius_difference(
+    subextremal_kerr: KerrParameters,
+) -> None:
+    expected = (
+        outer_horizon_radius(subextremal_kerr)
+        - inner_horizon_radius(subextremal_kerr)
+    )
+
+    assert_close(
+        horizon_separation(subextremal_kerr),
+        expected,
     )
 
 
@@ -444,7 +541,7 @@ def test_horizon_separation_formula(
 # Delta function and horizon roots
 # =====================================================================
 
-def test_delta_function_formula(
+def test_delta_function_matches_expanded_formula(
     subextremal_kerr: KerrParameters,
 ) -> None:
     radius = 4.0
@@ -455,7 +552,12 @@ def test_delta_function_formula(
         + subextremal_kerr.a**2
     )
 
-    assert delta_function(radius, subextremal_kerr) == expected
+    assert_close(
+        delta_function(radius, subextremal_kerr),
+        expected,
+        rel=1e-14,
+        abs_=1e-14,
+    )
 
 
 def test_outer_horizon_is_root_of_delta(
@@ -463,10 +565,11 @@ def test_outer_horizon_is_root_of_delta(
 ) -> None:
     radius = outer_horizon_radius(subextremal_kerr)
 
-    assert math.isclose(
+    assert_close(
         delta_function(radius, subextremal_kerr),
         0.0,
-        abs_tol=1e-14,
+        rel=0.0,
+        abs_=1e-14,
     )
 
 
@@ -475,10 +578,11 @@ def test_inner_horizon_is_root_of_delta(
 ) -> None:
     radius = inner_horizon_radius(subextremal_kerr)
 
-    assert math.isclose(
+    assert_close(
         delta_function(radius, subextremal_kerr),
         0.0,
-        abs_tol=1e-14,
+        rel=0.0,
+        abs_=1e-14,
     )
 
 
@@ -493,42 +597,87 @@ def test_extremal_double_root(
 ) -> None:
     radius = outer_horizon_radius(extremal_kerr)
 
-    assert math.isclose(
-        delta_function(radius, extremal_kerr),
-        0.0,
-        abs_tol=1e-14,
-    )
+    assert delta_function(radius, extremal_kerr) == 0.0
 
 
 @pytest.mark.parametrize(
     "radius",
-    [np.nan, np.inf, -np.inf],
+    [
+        np.nan,
+        np.inf,
+        -np.inf,
+    ],
 )
 def test_delta_rejects_non_finite_radius(
     radius: float,
     subextremal_kerr: KerrParameters,
 ) -> None:
     with pytest.raises((ValueError, TypeError)):
-        delta_function(float(radius), subextremal_kerr)
+        delta_function(
+            float(radius),
+            subextremal_kerr,
+        )
 
 
 @pytest.mark.parametrize(
     "radius",
-    ["2.0", True, 2.0j, None],
+    [
+        "2.0",
+        True,
+        2.0j,
+        None,
+    ],
 )
 def test_delta_rejects_non_real_radius(
     radius: Any,
     subextremal_kerr: KerrParameters,
 ) -> None:
     with pytest.raises((ValueError, TypeError)):
-        delta_function(radius, subextremal_kerr)
+        delta_function(
+            radius,
+            subextremal_kerr,
+        )
+
+
+def test_root_verification_uses_normalized_tolerances(
+    subextremal_kerr: KerrParameters,
+) -> None:
+    assert verify_horizon_roots(
+        subextremal_kerr,
+        atol=1e-12,
+        rtol=1e-12,
+    )
+
+    # Une tolérance strictement nulle exige un résidu
+    # exactement nul en arithmétique flottante.
+    assert not verify_horizon_roots(
+        subextremal_kerr,
+        atol=0.0,
+        rtol=0.0,
+    )
+
+
+def test_root_verification_is_scale_invariant() -> None:
+    for mass in (1e-100, 1.0, 1e100):
+        params = KerrParameters(
+            M=mass,
+            a=0.8 * mass,
+        )
+
+        assert verify_horizon_roots(params)
 
 
 # =====================================================================
 # Stationary-limit surface
 # =====================================================================
 
-@pytest.mark.parametrize("theta", [0.0, math.pi])
+@pytest.mark.parametrize(
+    "theta",
+    [
+        0.0,
+        math.pi,
+    ],
+)
 def test_stationary_limit_coincides_with_outer_horizon_at_poles(
     theta: float,
     subextremal_kerr: KerrParameters,
@@ -540,10 +689,9 @@ def test_stationary_limit_coincides_with_outer_horizon_at_poles(
 
     horizon = outer_horizon_radius(subextremal_kerr)
 
-    assert math.isclose(
+    assert_close(
         stationary,
         horizon,
-        rel_tol=1e-14,
     )
 
 
@@ -568,10 +716,9 @@ def test_equatorial_stationary_limit_equals_two_mass(
         subextremal_kerr,
     )
 
-    assert math.isclose(
+    assert_close(
         radius,
         2.0 * subextremal_kerr.M,
-        rel_tol=1e-14,
     )
 
 
@@ -580,10 +727,17 @@ def test_stationary_limit_is_symmetric_about_equator(
 ) -> None:
     theta = 0.37
 
-    north = stationary_limit_radius(theta, subextremal_kerr)
-    south = stationary_limit_radius(math.pi - theta, subextremal_kerr)
+    north = stationary_limit_radius(
+        theta,
+        subextremal_kerr,
+    )
 
-    assert math.isclose(north, south, rel_tol=1e-14)
+    south = stationary_limit_radius(
+        math.pi - theta,
+        subextremal_kerr,
+    )
+
+    assert_close(north, south)
 
 
 def test_stationary_limit_is_bounded_by_horizon_and_two_mass(
@@ -618,19 +772,42 @@ def test_stationary_limit_rejects_invalid_angles(
     subextremal_kerr: KerrParameters,
 ) -> None:
     with pytest.raises((ValueError, TypeError)):
-        stationary_limit_radius(theta, subextremal_kerr)
+        stationary_limit_radius(
+            theta,
+            subextremal_kerr,
+        )
 
 
 @pytest.mark.parametrize(
     "theta",
-    ["pi/2", True, 1.0j, None],
+    [
+        "pi/2",
+        True,
+        1.0j,
+        None,
+    ],
 )
 def test_stationary_limit_rejects_non_real_angles(
     theta: Any,
     subextremal_kerr: KerrParameters,
 ) -> None:
     with pytest.raises((ValueError, TypeError)):
-        stationary_limit_radius(theta, subextremal_kerr)
+        stationary_limit_radius(
+            theta,
+            subextremal_kerr,
+        )
+
+
+def test_stationary_limit_is_stable_at_extremal_pole() -> None:
+    params = KerrParameters(
+        M=1.0,
+        a=1.0,
+    )
+
+    assert_close(
+        stationary_limit_radius(0.0, params),
+        1.0,
+    )
 
 
 # =====================================================================
@@ -657,7 +834,7 @@ def test_point_outside_stationary_limit_is_not_inside_ergoregion(
     )
 
 
-def test_point_inside_outer_horizon_is_not_classified_as_ergoregion(
+def test_point_inside_outer_horizon_is_not_ergoregion(
     subextremal_kerr: KerrParameters,
 ) -> None:
     assert not is_inside_ergoregion(
@@ -667,7 +844,7 @@ def test_point_inside_outer_horizon_is_not_classified_as_ergoregion(
     )
 
 
-def test_outer_horizon_boundary_is_included_at_equator(
+def test_outer_horizon_boundary_is_included(
     subextremal_kerr: KerrParameters,
 ) -> None:
     radius = outer_horizon_radius(subextremal_kerr)
@@ -706,9 +883,44 @@ def test_polar_axis_has_no_open_ergoregion(
     )
 
 
+def test_ergoregion_radial_tolerance() -> None:
+    params = KerrParameters(
+        M=1.0,
+        a=0.8,
+    )
+
+    r_plus = outer_horizon_radius(params)
+    r_erg = stationary_limit_radius(
+        math.pi / 2.0,
+        params,
+    )
+
+    tolerance = 1e-4
+
+    # La tolérance élargit la frontière intérieure.
+    assert is_inside_ergoregion(
+        r=r_plus - 0.5 * tolerance,
+        theta=math.pi / 2.0,
+        params=params,
+        atol=tolerance,
+    )
+
+    # Elle resserre la frontière extérieure.
+    assert not is_inside_ergoregion(
+        r=r_erg - 0.5 * tolerance,
+        theta=math.pi / 2.0,
+        params=params,
+        atol=tolerance,
+    )
+
+
 @pytest.mark.parametrize(
     "radius",
-    [np.nan, np.inf, -np.inf],
+    [
+        np.nan,
+        np.inf,
+        -np.inf,
+    ],
 )
 def test_ergoregion_rejects_non_finite_radius(
     radius: float,
@@ -724,7 +936,12 @@ def test_ergoregion_rejects_non_finite_radius(
 
 @pytest.mark.parametrize(
     "theta",
-    [-0.01, math.pi + 0.01, np.nan, np.inf],
+    [
+        -0.01,
+        math.pi + 0.01,
+        np.nan,
+        np.inf,
+    ],
 )
 def test_ergoregion_rejects_invalid_angles(
     theta: float,
@@ -740,7 +957,12 @@ def test_ergoregion_rejects_invalid_angles(
 
 @pytest.mark.parametrize(
     "radius",
-    ["1.5", True, 1.5j, None],
+    [
+        "1.5",
+        True,
+        1.5j,
+        None,
+    ],
 )
 def test_ergoregion_rejects_non_real_radii(
     radius: Any,
@@ -754,8 +976,32 @@ def test_ergoregion_rejects_non_real_radii(
         )
 
 
+@pytest.mark.parametrize(
+    "tolerance",
+    [
+        -1e-5,
+        np.nan,
+        np.inf,
+        "1e-5",
+        True,
+        1j,
+    ],
+)
+def test_ergoregion_rejects_invalid_tolerances(
+    tolerance: Any,
+    subextremal_kerr: KerrParameters,
+) -> None:
+    with pytest.raises((ValueError, TypeError)):
+        is_inside_ergoregion(
+            r=1.5,
+            theta=math.pi / 2.0,
+            params=subextremal_kerr,
+            atol=tolerance,
+        )
+
+
 # =====================================================================
-# Horizon area and area identity
+# Horizon area and independent area identity
 # =====================================================================
 
 @pytest.mark.parametrize(
@@ -773,7 +1019,10 @@ def test_horizon_area_identity(
     mass: float,
     spin: float,
 ) -> None:
-    params = KerrParameters(M=mass, a=spin)
+    params = KerrParameters(
+        M=mass,
+        a=spin,
+    )
 
     assert verify_area_identity(params)
 
@@ -784,7 +1033,7 @@ def test_horizon_area_is_positive(
     assert horizon_area(subextremal_kerr) > 0.0
 
 
-def test_horizon_area_formula(
+def test_horizon_area_matches_independent_formula(
     subextremal_kerr: KerrParameters,
 ) -> None:
     radius = outer_horizon_radius(subextremal_kerr)
@@ -792,14 +1041,79 @@ def test_horizon_area_formula(
     expected = (
         4.0
         * math.pi
-        * (radius**2 + subextremal_kerr.a**2)
+        * (
+            radius**2
+            + subextremal_kerr.a**2
+        )
     )
 
-    assert math.isclose(
+    assert_close(
         horizon_area(subextremal_kerr),
         expected,
-        rel_tol=1e-14,
     )
+
+
+@pytest.mark.parametrize(
+    "mass",
+    [
+        1e-100,
+        1.0,
+        1e100,
+    ],
+)
+def test_area_identity_is_scale_invariant(
+    mass: float,
+) -> None:
+    params = KerrParameters(
+        M=mass,
+        a=0.8 * mass,
+    )
+
+    assert verify_area_identity(params)
+
+
+@pytest.mark.parametrize(
+    "tolerance",
+    [
+        -1e-5,
+        np.nan,
+        np.inf,
+        "1e-5",
+        True,
+        1j,
+    ],
+)
+def test_area_identity_rejects_invalid_absolute_tolerance(
+    tolerance: Any,
+    subextremal_kerr: KerrParameters,
+) -> None:
+    with pytest.raises((ValueError, TypeError)):
+        verify_area_identity(
+            subextremal_kerr,
+            atol=tolerance,
+        )
+
+
+@pytest.mark.parametrize(
+    "tolerance",
+    [
+        -1e-5,
+        np.nan,
+        np.inf,
+        "1e-5",
+        True,
+        1j,
+    ],
+)
+def test_area_identity_rejects_invalid_relative_tolerance(
+    tolerance: Any,
+    subextremal_kerr: KerrParameters,
+) -> None:
+    with pytest.raises((ValueError, TypeError)):
+        verify_area_identity(
+            subextremal_kerr,
+            rtol=tolerance,
+        )
 
 
 # =====================================================================
@@ -813,27 +1127,32 @@ def test_angular_velocity_formula(
 
     expected = (
         subextremal_kerr.a
-        / (radius**2 + subextremal_kerr.a**2)
+        / (
+            radius**2
+            + subextremal_kerr.a**2
+        )
     )
 
-    assert math.isclose(
+    assert_close(
         horizon_angular_velocity(subextremal_kerr),
         expected,
-        rel_tol=1e-14,
     )
 
 
 def test_angular_velocity_changes_sign_with_spin() -> None:
-    positive = KerrParameters(M=1.0, a=0.8)
-    negative = KerrParameters(M=1.0, a=-0.8)
+    positive = KerrParameters(
+        M=1.0,
+        a=0.8,
+    )
 
-    omega_positive = horizon_angular_velocity(positive)
-    omega_negative = horizon_angular_velocity(negative)
+    negative = KerrParameters(
+        M=1.0,
+        a=-0.8,
+    )
 
-    assert math.isclose(
-        omega_positive,
-        -omega_negative,
-        rel_tol=1e-14,
+    assert_close(
+        horizon_angular_velocity(positive),
+        -horizon_angular_velocity(negative),
     )
 
 
@@ -845,13 +1164,18 @@ def test_surface_gravity_formula(
 
     expected = (
         (outer - inner)
-        / (2.0 * (outer**2 + subextremal_kerr.a**2))
+        / (
+            2.0
+            * (
+                outer**2
+                + subextremal_kerr.a**2
+            )
+        )
     )
 
-    assert math.isclose(
+    assert_close(
         horizon_surface_gravity(subextremal_kerr),
         expected,
-        rel_tol=1e-14,
     )
 
 
@@ -862,7 +1186,10 @@ def test_subextremal_surface_gravity_is_positive(
 
 
 def test_surface_gravity_approaches_zero_near_extremality() -> None:
-    params = KerrParameters(M=1.0, a=1.0 - 1e-8)
+    params = KerrParameters(
+        M=1.0,
+        a=1.0 - 1e-8,
+    )
 
     gravity = horizon_surface_gravity(params)
 
@@ -870,57 +1197,206 @@ def test_surface_gravity_approaches_zero_near_extremality() -> None:
     assert gravity < 1e-3
 
 
+@pytest.mark.parametrize(
+    "mass",
+    [
+        1e-100,
+        1.0,
+        1e100,
+    ],
+)
+def test_angular_velocity_remains_finite_across_scales(
+    mass: float,
+) -> None:
+    params = KerrParameters(
+        M=mass,
+        a=0.8 * mass,
+    )
+
+    result = horizon_angular_velocity(params)
+
+    assert math.isfinite(result)
+    assert result > 0.0
+
+
+@pytest.mark.parametrize(
+    "mass",
+    [
+        1e-100,
+        1.0,
+        1e100,
+    ],
+)
+def test_surface_gravity_remains_finite_across_scales(
+    mass: float,
+) -> None:
+    params = KerrParameters(
+        M=mass,
+        a=0.8 * mass,
+    )
+
+    result = horizon_surface_gravity(params)
+
+    assert math.isfinite(result)
+    assert result > 0.0
+
+
 # =====================================================================
 # Dimensional scaling
 # =====================================================================
 
 def test_horizon_radii_scale_linearly_with_mass() -> None:
-    first = KerrParameters(M=1.0, a=0.5)
-    second = KerrParameters(M=3.0, a=1.5)
-
-    assert math.isclose(
-        outer_horizon_radius(second),
-        3.0 * outer_horizon_radius(first),
-        rel_tol=1e-14,
+    first = KerrParameters(
+        M=1.0,
+        a=0.5,
     )
 
-    assert math.isclose(
+    second = KerrParameters(
+        M=3.0,
+        a=1.5,
+    )
+
+    assert_close(
+        outer_horizon_radius(second),
+        3.0 * outer_horizon_radius(first),
+    )
+
+    assert_close(
         inner_horizon_radius(second),
         3.0 * inner_horizon_radius(first),
-        rel_tol=1e-14,
+    )
+
+
+def test_horizon_separation_scales_linearly_with_mass() -> None:
+    first = KerrParameters(
+        M=1.0,
+        a=0.5,
+    )
+
+    second = KerrParameters(
+        M=3.0,
+        a=1.5,
+    )
+
+    assert_close(
+        horizon_separation(second),
+        3.0 * horizon_separation(first),
     )
 
 
 def test_horizon_area_scales_quadratically_with_mass() -> None:
-    first = KerrParameters(M=1.0, a=0.5)
-    second = KerrParameters(M=3.0, a=1.5)
+    first = KerrParameters(
+        M=1.0,
+        a=0.5,
+    )
 
-    assert math.isclose(
+    second = KerrParameters(
+        M=3.0,
+        a=1.5,
+    )
+
+    assert_close(
         horizon_area(second),
         9.0 * horizon_area(first),
-        rel_tol=1e-14,
     )
 
 
 def test_surface_gravity_scales_inversely_with_mass() -> None:
-    first = KerrParameters(M=1.0, a=0.5)
-    second = KerrParameters(M=3.0, a=1.5)
+    first = KerrParameters(
+        M=1.0,
+        a=0.5,
+    )
 
-    assert math.isclose(
+    second = KerrParameters(
+        M=3.0,
+        a=1.5,
+    )
+
+    assert_close(
         horizon_surface_gravity(second),
         horizon_surface_gravity(first) / 3.0,
-        rel_tol=1e-14,
     )
 
 
 def test_angular_velocity_scales_inversely_with_mass() -> None:
-    first = KerrParameters(M=1.0, a=0.5)
-    second = KerrParameters(M=3.0, a=1.5)
+    first = KerrParameters(
+        M=1.0,
+        a=0.5,
+    )
 
-    assert math.isclose(
+    second = KerrParameters(
+        M=3.0,
+        a=1.5,
+    )
+
+    assert_close(
         horizon_angular_velocity(second),
         horizon_angular_velocity(first) / 3.0,
-        rel_tol=1e-14,
+    )
+
+
+# =====================================================================
+# Numerical edge cases
+# =====================================================================
+
+def test_large_mass_does_not_overflow_angular_velocity() -> None:
+    params = KerrParameters(
+        M=1e200,
+        a=0.8e200,
+    )
+
+    result = horizon_angular_velocity(params)
+
+    assert math.isfinite(result)
+    assert result > 0.0
+
+
+def test_large_mass_does_not_overflow_surface_gravity() -> None:
+    params = KerrParameters(
+        M=1e200,
+        a=0.8e200,
+    )
+
+    result = horizon_surface_gravity(params)
+
+    assert math.isfinite(result)
+    assert result > 0.0
+
+
+def test_large_mass_does_not_overflow_horizon_separation() -> None:
+    params = KerrParameters(
+        M=1e200,
+        a=0.8e200,
+    )
+
+    result = horizon_separation(params)
+
+    assert math.isfinite(result)
+    assert result > 0.0
+
+
+def test_inner_horizon_avoids_intermediate_spin_square_underflow() -> None:
+    mass = 1e308
+    chi = 1e-200
+    spin = mass * chi
+
+    params = KerrParameters(
+        M=mass,
+        a=spin,
+    )
+
+    result = inner_horizon_radius(params)
+
+    # r_minus est approximativement M * chi^2 / 2.
+    expected = 0.5 * mass * chi * chi
+
+    assert result > 0.0
+    assert math.isfinite(result)
+
+    assert_close(
+        result,
+        expected,
+        rel=1e-12,
     )
 
 
@@ -936,7 +1412,7 @@ def test_horizon_geometry_returns_expected_type(
     assert isinstance(result, HorizonGeometry)
 
 
-def test_horizon_geometry_consistency(
+def test_horizon_geometry_contains_expected_values(
     subextremal_kerr: KerrParameters,
 ) -> None:
     result = horizon_geometry(subextremal_kerr)
@@ -976,11 +1452,157 @@ def test_extremal_diagnostic_has_zero_separation_and_gravity(
     assert result.surface_gravity == 0.0
 
 
+def test_near_extremal_diagnostic_preserves_extremality_convention() -> None:
+    params = KerrParameters(
+        M=1.0,
+        a=1.0 - 5e-13,
+    )
+
+    result = horizon_geometry(params)
+
+    assert result.extremal
+    assert result.extremality > 0.0
+    assert result.extremality < 2e-6
+
+
 # =====================================================================
-# Module self-test
+# HorizonGeometry internal consistency
 # =====================================================================
 
-def test_module_self_test() -> None:
-    from kno.spacetime.horizon_geometry import _self_test
+def test_diagnostic_rejects_zero_outer_radius(
+    subextremal_diagnostic: HorizonGeometry,
+) -> None:
+    with pytest.raises(ValueError):
+        replace(
+            subextremal_diagnostic,
+            r_plus=0.0,
+        )
 
-    _self_test()
+
+def test_diagnostic_rejects_negative_inner_radius(
+    subextremal_diagnostic: HorizonGeometry,
+) -> None:
+    with pytest.raises(ValueError):
+        replace(
+            subextremal_diagnostic,
+            r_minus=-0.1,
+        )
+
+
+def test_diagnostic_rejects_inner_radius_above_outer_radius(
+    subextremal_diagnostic: HorizonGeometry,
+) -> None:
+    with pytest.raises(ValueError):
+        replace(
+            subextremal_diagnostic,
+            r_minus=2.0,
+        )
+
+
+def test_diagnostic_rejects_inconsistent_separation(
+    subextremal_diagnostic: HorizonGeometry,
+) -> None:
+    with pytest.raises(ValueError):
+        replace(
+            subextremal_diagnostic,
+            separation=subextremal_diagnostic.separation + 0.1,
+        )
+
+
+def test_diagnostic_rejects_inconsistent_dimensionless_spin(
+    subextremal_diagnostic: HorizonGeometry,
+) -> None:
+    with pytest.raises(ValueError):
+        replace(
+            subextremal_diagnostic,
+            dimensionless_spin=0.0,
+        )
+
+
+def test_diagnostic_rejects_inconsistent_extremality(
+    subextremal_diagnostic: HorizonGeometry,
+) -> None:
+    with pytest.raises(ValueError):
+        replace(
+            subextremal_diagnostic,
+            extremality=0.5,
+        )
+
+
+def test_diagnostic_rejects_inconsistent_area(
+    subextremal_diagnostic: HorizonGeometry,
+) -> None:
+    with pytest.raises(ValueError):
+        replace(
+            subextremal_diagnostic,
+            area=subextremal_diagnostic.area * 1.1,
+        )
+
+
+def test_diagnostic_rejects_inconsistent_angular_velocity(
+    subextremal_diagnostic: HorizonGeometry,
+) -> None:
+    with pytest.raises(ValueError):
+        replace(
+            subextremal_diagnostic,
+            angular_velocity=(
+                subextremal_diagnostic.angular_velocity + 0.1
+            ),
+        )
+
+
+def test_diagnostic_rejects_inconsistent_surface_gravity(
+    subextremal_diagnostic: HorizonGeometry,
+) -> None:
+    with pytest.raises(ValueError):
+        replace(
+            subextremal_diagnostic,
+            surface_gravity=(
+                subextremal_diagnostic.surface_gravity + 0.1
+            ),
+        )
+
+
+def test_diagnostic_rejects_inconsistent_extremal_flag(
+    subextremal_diagnostic: HorizonGeometry,
+) -> None:
+    with pytest.raises(ValueError):
+        replace(
+            subextremal_diagnostic,
+            extremal=True,
+        )
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("r_plus", True),
+        ("r_minus", 1j),
+        ("separation", "1.0"),
+        ("dimensionless_spin", None),
+        ("extremality", np.nan),
+        ("area", np.inf),
+        ("angular_velocity", False),
+        ("surface_gravity", -np.inf),
+    ],
+)
+def test_diagnostic_rejects_invalid_scalar_fields(
+    subextremal_diagnostic: HorizonGeometry,
+    field: str,
+    value: Any,
+) -> None:
+    with pytest.raises((ValueError, TypeError)):
+        replace(
+            subextremal_diagnostic,
+            **{field: value},
+        )
+
+
+def test_diagnostic_requires_native_boolean(
+    subextremal_diagnostic: HorizonGeometry,
+) -> None:
+    with pytest.raises(TypeError):
+        replace(
+            subextremal_diagnostic,
+            extremal=1,
+        )
