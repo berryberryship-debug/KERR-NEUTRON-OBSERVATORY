@@ -23,7 +23,7 @@ Stockage : Gamma[lam, mu, nu] = Γ^lam_{mu nu}
 
 Dépendance officielle
 ---------------------
-src/kno/spacetime/kerr_metric.py
+kno.spacetime.kerr_metric
 
 Méthode
 -------
@@ -39,8 +39,10 @@ Le calcul reste numérique. Le choix de eps doit être
 adapté à l'échelle du problème.
 
 Les coordonnées de Boyer-Lindquist ne sont pas régularisées
-à l'horizon. Les pôles θ=0 et θ=π sont exclus du calcul
-par différences centrées.
+à l'horizon. Le stencil radial doit rester strictement
+à l'extérieur de l'horizon externe.
+
+Les pôles θ=0 et θ=π sont exclus du calcul.
 """
 
 from __future__ import annotations
@@ -52,6 +54,7 @@ from kno.spacetime.kerr_metric import (
     KerrParameters,
     inverse_metric,
     metric,
+    outer_horizon_radius,
 )
 
 FloatArray = NDArray[np.float64]
@@ -78,7 +81,9 @@ def _validate_scalar(value: float, name: str) -> float:
     value = float(value)
 
     if not np.isfinite(value):
-        raise ChristoffelError(f"{name} doit être fini, reçu {value}.")
+        raise ChristoffelError(
+            f"{name} doit être fini, reçu {value}."
+        )
 
     return value
 
@@ -131,7 +136,10 @@ def _metric_at(
     params: KerrParameters,
 ) -> FloatArray:
     try:
-        g = np.asarray(metric(r, theta, params), dtype=np.float64)
+        g = np.asarray(
+            metric(r, theta, params),
+            dtype=np.float64,
+        )
     except Exception as exc:
         raise ChristoffelError(
             f"Échec de l'évaluation de la métrique "
@@ -230,9 +238,22 @@ def numerical_christoffel(
             "La différence centrée nécessite 0 < theta < π."
         )
 
-    if r - eps <= 0.0:
+    # Le stencil radial doit rester strictement
+    # à l'extérieur de l'horizon externe.
+    r_plus = outer_horizon_radius(params)
+
+    if r - eps <= r_plus:
         raise ChristoffelError(
-            f"eps={eps:g} fait sortir r-eps du domaine r>0."
+            "Le stencil radial traverse ou atteint l'horizon externe : "
+            f"r-eps={r-eps:.16g}, r_plus={r_plus:.16g}. "
+            "Le calcul exige r-eps > r_plus."
+        )
+
+    # Le stencil angulaire doit rester dans le domaine ouvert.
+    if theta - eps <= 0.0 or theta + eps >= np.pi:
+        raise ChristoffelError(
+            "Le stencil angulaire sort du domaine ouvert (0, π) : "
+            "il faut theta-eps > 0 et theta+eps < π."
         )
 
     g = _metric_at(r, theta, params)
@@ -296,7 +317,10 @@ def christoffel_at_point(
     _validate_params(params)
 
     try:
-        position = np.asarray(position, dtype=np.float64)
+        position = np.asarray(
+            position,
+            dtype=np.float64,
+        )
     except (TypeError, ValueError) as exc:
         raise ChristoffelError(
             "position doit être un vecteur numérique."
@@ -331,7 +355,10 @@ def verify_christoffel_symmetry(
     Vérifie Γ^λ_{μν} = Γ^λ_{νμ}.
     """
     try:
-        Gamma = np.asarray(Gamma, dtype=np.float64)
+        Gamma = np.asarray(
+            Gamma,
+            dtype=np.float64,
+        )
     except (TypeError, ValueError) as exc:
         raise ChristoffelError(
             "Gamma doit être un tableau numérique."
@@ -420,32 +447,82 @@ def _self_test() -> None:
 
     for bad_r in (-1.0, 0.0):
         try:
-            numerical_christoffel(bad_r, theta, params)
+            numerical_christoffel(
+                bad_r,
+                theta,
+                params,
+            )
         except ChristoffelError:
             pass
         else:
-            raise AssertionError("Un rayon invalide a été accepté.")
+            raise AssertionError(
+                "Un rayon invalide a été accepté."
+            )
 
-    for bad_theta in (-0.1, np.pi + 0.1, 0.0, np.pi):
+    for bad_theta in (
+        -0.1,
+        np.pi + 0.1,
+        0.0,
+        np.pi,
+    ):
         try:
-            numerical_christoffel(r, bad_theta, params)
+            numerical_christoffel(
+                r,
+                bad_theta,
+                params,
+            )
         except ChristoffelError:
             pass
         else:
-            raise AssertionError("Un angle invalide a été accepté.")
+            raise AssertionError(
+                "Un angle invalide a été accepté."
+            )
 
-    for bad_eps in (0.0, -1e-7, 1e-13, 1e-2):
+    for bad_eps in (
+        0.0,
+        -1e-7,
+        1e-13,
+        1e-2,
+    ):
         try:
-            numerical_christoffel(r, theta, params, eps=bad_eps)
+            numerical_christoffel(
+                r,
+                theta,
+                params,
+                eps=bad_eps,
+            )
         except ChristoffelError:
             pass
         else:
-            raise AssertionError("Un pas eps invalide a été accepté.")
+            raise AssertionError(
+                "Un pas eps invalide a été accepté."
+            )
 
-    Gamma_nan = np.zeros((4, 4, 4), dtype=np.float64)
+    Gamma_nan = np.zeros(
+        (4, 4, 4),
+        dtype=np.float64,
+    )
     Gamma_nan[0, 0, 0] = np.nan
 
     assert not verify_christoffel_symmetry(Gamma_nan)
+
+    # Vérification explicite du rejet d'un stencil
+    # qui atteindrait ou traverserait l'horizon.
+    r_plus = outer_horizon_radius(params)
+
+    try:
+        numerical_christoffel(
+            r_plus + 0.5e-7,
+            theta,
+            params,
+            eps=1e-7,
+        )
+    except ChristoffelError:
+        pass
+    else:
+        raise AssertionError(
+            "Un stencil traversant l'horizon a été accepté."
+        )
 
     print("kerr_christoffel.py : self-test OK")
 
