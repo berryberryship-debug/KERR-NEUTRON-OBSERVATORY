@@ -1,902 +1,449 @@
-
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
 """
-Tests analytiques des frontières causales.
+causal_accessibility.py
 
-Module testé :
-    src/kno/communication/causal_accessibility.py
+Classification causale locale et accessibilité lumineuse en espace-temps plat.
 
-Périmètre :
-    - classification temporelle, nulle et spatiale ;
-    - signature lorentzienne (-, +, +, +) ;
-    - intervalle de Minkowski ;
-    - accessibilité d'un signal lumineux en espace plat ;
-    - ordre temporel coordonné ;
-    - invariance sous rotations et translations spatiales ;
-    - validation des entrées et tolérances numériques.
+Convention métrique :
+    Signature lorentzienne (-, +, +, +)
+
+Intervalle de Minkowski :
+    ds² = -(c Δt)² + |Δx|²
+
+Le module distingue :
+    - Événements / vecteurs de genre temps (TIMELIKE) : ds² < 0 ;
+    - Événements / vecteurs de genre lumière ou nuls (NULL) : ds² = 0 ;
+    - Événements / vecteurs de genre espace (SPACELIKE) : ds² > 0.
+
+L'accessibilité causale entre deux événements requiert à la fois :
+    1. Un ordre temporel causal futur : t_reception >= t_emission ;
+    2. Un intervalle non de genre espace : c Δt >= |Δx|.
 
 Limites :
-    Ces tests ne prétendent pas établir la connectivité causale
-    globale d'un espace-temps de Kerr.
-
-    Le vecteur nul mathématique est classé NULL, mais le vecteur
-    nul lui-même ne représente pas une direction de propagation
-    lumineuse non dégénérée.
+    Ce module opère en espace-temps plat ou localement lorentzien tangent.
+    Il ne résout pas les géodésiques globales en espace-temps courbe (ex. Kerr/Schwarzschild).
 """
 
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import Enum
+from numbers import Real
+from typing import Any, Sequence, Tuple
+
 import numpy as np
-import pytest
-
-from kno.communication.causal_accessibility import (
-    AccessibilityResult,
-    CausalAccessibilityError,
-    CausalCharacter,
-    CausalClassification,
-    causal_ordering,
-    classify_causal_character,
-    flat_spacetime_accessibility,
-    flat_spacetime_interval,
-)
-
-
-MINKOWSKI = np.diag([-1.0, 1.0, 1.0, 1.0])
-
-TOL = 1e-10
+import numpy.typing as npt
 
 
 # ---------------------------------------------------------------------
-# 1. Classification causale locale
+# Exceptions et énumérations
 # ---------------------------------------------------------------------
 
-@pytest.mark.parametrize(
-    ("vector", "expected_character", "expected_norm"),
-    [
-        (
-            np.array([2.0, 1.0, 0.0, 0.0]),
-            CausalCharacter.TIMELIKE,
-            -3.0,
-        ),
-        (
-            np.array([1.0, 1.0, 0.0, 0.0]),
-            CausalCharacter.NULL,
-            0.0,
-        ),
-        (
-            np.array([1.0, 2.0, 0.0, 0.0]),
-            CausalCharacter.SPACELIKE,
-            3.0,
-        ),
-    ],
-)
-def test_minkowski_causal_classification(
-    vector,
-    expected_character,
-    expected_norm,
-):
-    result = classify_causal_character(vector, MINKOWSKI)
-
-    assert isinstance(result, CausalClassification)
-    assert result.character is expected_character
-    assert result.norm_squared == pytest.approx(expected_norm)
+class CausalAccessibilityError(ValueError):
+    """Erreur de validation ou de calcul de causalité."""
 
 
-def test_timelike_vector_has_negative_norm():
-    result = classify_causal_character(
-        np.array([2.0, 0.0, 0.0, 0.0]),
-        MINKOWSKI,
-    )
-
-    assert result.norm_squared < 0.0
-    assert result.character is CausalCharacter.TIMELIKE
+class CausalCharacter(str, Enum):
+    """Classification causale invariante d'un vecteur ou intervalle."""
+    TIMELIKE = "timelike"
+    NULL = "null"
+    SPACELIKE = "spacelike"
 
 
-def test_null_vector_has_zero_norm():
-    result = classify_causal_character(
-        np.array([1.0, 1.0, 0.0, 0.0]),
-        MINKOWSKI,
-    )
+@dataclass(frozen=True, slots=True)
+class CausalClassification:
+    """Résultat de la classification causale invariante."""
+    character: CausalCharacter
+    norm_squared: float
 
-    assert result.norm_squared == pytest.approx(0.0)
-    assert result.character is CausalCharacter.NULL
-
-
-def test_spacelike_vector_has_positive_norm():
-    result = classify_causal_character(
-        np.array([0.0, 2.0, 0.0, 0.0]),
-        MINKOWSKI,
-    )
-
-    assert result.norm_squared > 0.0
-    assert result.character is CausalCharacter.SPACELIKE
+    def __post_init__(self) -> None:
+        if not isinstance(self.character, CausalCharacter):
+            raise CausalAccessibilityError("Caractère causal non reconnu.")
+        if not isinstance(self.norm_squared, Real) or isinstance(self.norm_squared, (bool, np.bool_)):
+            raise CausalAccessibilityError("norm_squared doit être un scalaire réel.")
+        valeur = float(self.norm_squared)
+        if not np.isfinite(valeur):
+            raise CausalAccessibilityError("norm_squared doit être finie.")
+        object.__setattr__(self, "norm_squared", valeur)
 
 
-def test_zero_vector_is_classified_as_null():
+@dataclass(frozen=True, slots=True)
+class AccessibilityResult:
+    """Résultat de l'analyse d'accessibilité lumineuse ou sous-lumineuse."""
+    accessible: bool
+    propagation_time: float
+    light_travel_time: float
+    spatial_distance: float
+    margin: float
+
+    def __post_init__(self) -> None:
+        for nom in ("propagation_time", "light_travel_time", "spatial_distance", "margin"):
+            val = getattr(self, nom)
+            if not isinstance(val, Real) or isinstance(val, (bool, np.bool_)):
+                raise CausalAccessibilityError(f"'{nom}' doit être un scalaire réel.")
+            flottant = float(val)
+            if not np.isfinite(flottant):
+                raise CausalAccessibilityError(f"'{nom}' doit être fini.")
+            object.__setattr__(self, nom, flottant)
+
+        if self.spatial_distance < 0.0 or self.light_travel_time < 0.0:
+            raise CausalAccessibilityError("La distance spatiale et le temps de trajet doivent être positifs.")
+
+
+# ---------------------------------------------------------------------
+# Validation numérique
+# ---------------------------------------------------------------------
+
+def _real_scalar(
+    value: Any,
+    name: str,
+    *,
+    positive: bool = False,
+    nonnegative: bool = False,
+) -> float:
+    """Valide et retourne un scalaire réel fini."""
+    if isinstance(value, (bool, np.bool_)):
+        raise CausalAccessibilityError(f"{name} doit être un réel, pas un booléen.")
+
+    if not isinstance(value, Real):
+        raise CausalAccessibilityError(f"{name} doit être un scalaire réel.")
+
+    try:
+        result = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise CausalAccessibilityError(f"{name} ne peut pas être converti en réel.") from exc
+
+    if not np.isfinite(result):
+        raise CausalAccessibilityError(f"{name} doit être fini.")
+
+    if positive and result <= 0.0:
+        raise CausalAccessibilityError(f"{name} doit être strictement positif.")
+
+    if nonnegative and result < 0.0:
+        raise CausalAccessibilityError(f"{name} doit être positif ou nul.")
+
+    return result
+
+
+def _real_array(
+    value: Any,
+    name: str,
+    shape: tuple[int, ...],
+) -> npt.NDArray[np.float64]:
+    """Valide et retourne un tableau réel immuable de forme déterminée."""
+    try:
+        brut = np.asarray(value)
+    except Exception as exc:
+        raise CausalAccessibilityError(f"{name} ne constitue pas un conteneur valide.") from exc
+
+    if np.iscomplexobj(brut) or brut.dtype.kind in ("b", "c", "O", "U", "S"):
+        raise CausalAccessibilityError(f"{name} doit contenir exclusivement des réels non booléens.")
+
+    if brut.shape != shape:
+        raise CausalAccessibilityError(f"{name} doit avoir la forme {shape} (reçu: {brut.shape}).")
+
+    try:
+        array = np.asarray(brut, dtype=np.float64)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise CausalAccessibilityError(f"{name} contient des valeurs non convertibles en float64.") from exc
+
+    if not np.all(np.isfinite(array)):
+        raise CausalAccessibilityError(f"{name} doit contenir uniquement des valeurs finies.")
+
+    tableau_immuable = np.copy(array)
+    tableau_immuable.flags.writeable = False
+    return tableau_immuable
+
+
+def _vector_norm(vector: npt.NDArray[np.float64]) -> float:
+    """Norme euclidienne calculée avec mise à l'échelle pour éviter l'overflow."""
+    scale = float(np.max(np.abs(vector)))
+    if scale == 0.0:
+        return 0.0
+
+    scaled = vector / scale
+    try:
+        with np.errstate(all="raise"):
+            norm = scale * float(np.sqrt(np.dot(scaled, scaled)))
+    except (FloatingPointError, OverflowError) as exc:
+        raise CausalAccessibilityError("Débordement numérique lors du calcul de la norme.") from exc
+
+    if not np.isfinite(norm):
+        raise CausalAccessibilityError("Norme spatiale non finie.")
+
+    return norm
+
+
+def _validate_metric(metric: Any) -> npt.NDArray[np.float64]:
     """
-    Le vecteur nul a une norme lorentzienne nulle.
-
-    Cette classification est algébrique : le vecteur nul ne constitue
-    pas un vecteur tangent non nul à une trajectoire lumineuse.
+    Vérifie une métrique lorentzienne 4x4 symétrique de signature (-,+,+,+).
     """
-    result = classify_causal_character(
-        np.zeros(4),
-        MINKOWSKI,
-    )
+    matrix = _real_array(metric, "metric", (4, 4))
+    scale = float(np.max(np.abs(matrix)))
 
-    assert result.character is CausalCharacter.NULL
-    assert result.norm_squared == pytest.approx(0.0)
+    if scale == 0.0:
+        raise CausalAccessibilityError("La métrique est nulle/dégénérée.")
 
+    # Tolérance de symétrie proportionnelle à l'amplitude de la métrique
+    if not np.allclose(matrix, matrix.T, rtol=1e-12, atol=1e-14 * max(1.0, scale)):
+        raise CausalAccessibilityError("La métrique doit être symétrique.")
 
-def test_classification_is_invariant_under_positive_vector_scaling():
-    vector = np.array([2.0, 1.0, 0.0, 0.0])
+    symmetric = 0.5 * (matrix + matrix.T)
 
-    reference = classify_causal_character(
-        vector,
-        MINKOWSKI,
-    )
+    try:
+        eigenvalues = np.linalg.eigvalsh(symmetric)
+    except np.linalg.LinAlgError as exc:
+        raise CausalAccessibilityError("Impossible de diagonaliser la métrique.") from exc
 
-    for factor in (2.0, 10.0, 100.0):
-        result = classify_causal_character(
-            factor * vector,
-            MINKOWSKI,
+    spectre_max = float(np.max(np.abs(eigenvalues)))
+    threshold = 1e-14 * spectre_max
+
+    if np.any(np.abs(eigenvalues) <= threshold):
+        raise CausalAccessibilityError("La métrique possède une valeur propre quasi-nulle (dégénérée).")
+
+    negative_count = int(np.count_nonzero(eigenvalues < -threshold))
+    positive_count = int(np.count_nonzero(eigenvalues > threshold))
+
+    if negative_count != 1 or positive_count != 3:
+        raise CausalAccessibilityError(
+            f"Signature lorentzienne (-,+,+,+) requise. Trouvé : {negative_count} négatives, {positive_count} positives."
         )
 
-        assert result.character is reference.character
-        assert result.norm_squared == pytest.approx(
-            factor**2 * reference.norm_squared
-        )
-
-
-def test_small_norm_inside_tolerance_is_classified_as_null():
-    result = classify_causal_character(
-        np.array(
-            [1.0, np.sqrt(1.0 - 1e-12), 0.0, 0.0]
-        ),
-        MINKOWSKI,
-        tolerance=1e-10,
-    )
-
-    assert result.character is CausalCharacter.NULL
-
-
-def test_norm_outside_tolerance_is_not_classified_as_null():
-    result = classify_causal_character(
-        np.array(
-            [1.0, np.sqrt(1.0 - 1e-6), 0.0, 0.0]
-        ),
-        MINKOWSKI,
-        tolerance=1e-10,
-    )
-
-    assert result.character is CausalCharacter.TIMELIKE
+    symmetric.flags.writeable = False
+    return symmetric
 
 
 # ---------------------------------------------------------------------
-# 2. Validation de la métrique
+# Classification causale
 # ---------------------------------------------------------------------
 
-@pytest.mark.parametrize(
-    "metric",
-    [
-        np.eye(4),
-        np.diag([-1.0, -1.0, 1.0, 1.0]),
-        np.diag([-1.0, 1.0, 1.0, 0.0]),
-        np.zeros((4, 4)),
-        np.diag([-1.0, -1.0, -1.0, 1.0]),
-    ],
-)
-def test_rejects_metric_without_required_lorentzian_signature(metric):
-    with pytest.raises(CausalAccessibilityError):
-        classify_causal_character(
-            np.ones(4),
-            metric,
-        )
-
-
-def test_rejects_non_symmetric_metric():
-    metric = MINKOWSKI.copy()
-    metric[0, 1] = 0.1
-
-    with pytest.raises(CausalAccessibilityError):
-        classify_causal_character(
-            np.ones(4),
-            metric,
-        )
-
-
-def test_rejects_non_finite_metric():
-    metric = MINKOWSKI.copy()
-    metric[0, 0] = np.nan
-
-    with pytest.raises(CausalAccessibilityError):
-        classify_causal_character(
-            np.ones(4),
-            metric,
-        )
-
-
-def test_rejects_metric_with_wrong_shape():
-    with pytest.raises(CausalAccessibilityError):
-        classify_causal_character(
-            np.ones(4),
-            np.eye(3),
-        )
-
-
-def test_rejects_metric_with_nearly_degenerate_eigenvalue():
-    metric = np.diag(
-        [-1.0, 1.0, 1.0, 1e-16]
-    )
-
-    with pytest.raises(CausalAccessibilityError):
-        classify_causal_character(
-            np.ones(4),
-            metric,
-        )
-
-
-# ---------------------------------------------------------------------
-# 3. Validation des vecteurs et des tolérances
-# ---------------------------------------------------------------------
-
-@pytest.mark.parametrize(
-    "vector",
-    [
-        np.ones(3),
-        np.ones(5),
-        np.array([1.0, 0.0, np.nan, 0.0]),
-        np.array([1.0, 0.0, np.inf, 0.0]),
-        np.array([1.0, 0.0, 0.0, 0.0], dtype=complex)
-        + 1j,
-        np.array([True, False, False, False]),
-        np.array(["1", "0", "0", "0"], dtype=object),
-    ],
-)
-def test_rejects_invalid_four_vectors(vector):
-    with pytest.raises(CausalAccessibilityError):
-        classify_causal_character(
-            vector,
-            MINKOWSKI,
-        )
-
-
-@pytest.mark.parametrize(
-    "tolerance",
-    [
-        0.0,
-        -1e-10,
-        np.nan,
-        np.inf,
-        True,
-        1j,
-    ],
-)
-def test_rejects_invalid_classification_tolerance(tolerance):
-    with pytest.raises(CausalAccessibilityError):
-        classify_causal_character(
-            np.ones(4),
-            MINKOWSKI,
-            tolerance=tolerance,
-        )
-
-
-# ---------------------------------------------------------------------
-# 4. Intervalle de Minkowski
-# ---------------------------------------------------------------------
-
-def test_null_minkowski_interval():
-    interval = flat_spacetime_interval(
-        delta_time=1.0,
-        spatial_displacement=np.array([1.0, 0.0, 0.0]),
-        speed_of_light=1.0,
-    )
-
-    assert interval == pytest.approx(0.0)
-
-
-def test_timelike_minkowski_interval():
-    interval = flat_spacetime_interval(
-        delta_time=2.0,
-        spatial_displacement=np.array([1.0, 0.0, 0.0]),
-        speed_of_light=1.0,
-    )
-
-    assert interval == pytest.approx(-3.0)
-
-
-def test_spacelike_minkowski_interval():
-    interval = flat_spacetime_interval(
-        delta_time=1.0,
-        spatial_displacement=np.array([2.0, 0.0, 0.0]),
-        speed_of_light=1.0,
-    )
-
-    assert interval == pytest.approx(3.0)
-
-
-def test_interval_respects_speed_of_light():
-    interval = flat_spacetime_interval(
-        delta_time=2.0,
-        spatial_displacement=np.array([6.0, 0.0, 0.0]),
-        speed_of_light=3.0,
-    )
-
-    assert interval == pytest.approx(0.0)
-
-
-def test_interval_is_invariant_under_spatial_rotation():
-    displacement = np.array([3.0, 4.0, 0.0])
-
-    angle = np.pi / 3.0
-
-    rotation = np.array(
-        [
-            [np.cos(angle), -np.sin(angle), 0.0],
-            [np.sin(angle), np.cos(angle), 0.0],
-            [0.0, 0.0, 1.0],
-        ]
-    )
-
-    rotated = rotation @ displacement
-
-    first = flat_spacetime_interval(
-        delta_time=2.0,
-        spatial_displacement=displacement,
-        speed_of_light=2.0,
-    )
-
-    second = flat_spacetime_interval(
-        delta_time=2.0,
-        spatial_displacement=rotated,
-        speed_of_light=2.0,
-    )
-
-    assert np.linalg.norm(rotated) == pytest.approx(
-        np.linalg.norm(displacement)
-    )
-    assert first == pytest.approx(second)
-
-
-def test_interval_is_invariant_under_spatial_translation():
-    displacement = np.array([3.0, -2.0, 5.0])
-    translation = np.array([10.0, 20.0, -7.0])
-
-    first = flat_spacetime_interval(
-        4.0,
-        displacement,
-        speed_of_light=2.0,
-    )
-
-    second = flat_spacetime_interval(
-        4.0,
-        (translation + displacement) - translation,
-        speed_of_light=2.0,
-    )
-
-    assert first == pytest.approx(second)
-
-
-def test_interval_rejects_wrong_spatial_dimension():
-    with pytest.raises(CausalAccessibilityError):
-        flat_spacetime_interval(
-            1.0,
-            np.array([1.0, 0.0]),
-        )
-
-
-def test_interval_rejects_non_finite_displacement():
-    with pytest.raises(CausalAccessibilityError):
-        flat_spacetime_interval(
-            1.0,
-            np.array([1.0, np.nan, 0.0]),
-        )
-
-
-def test_interval_rejects_non_positive_speed_of_light():
-    with pytest.raises(CausalAccessibilityError):
-        flat_spacetime_interval(
-            1.0,
-            np.ones(3),
-            speed_of_light=0.0,
-        )
-
-
-@pytest.mark.parametrize(
-    "speed_of_light",
-    [
-        -1.0,
-        np.nan,
-        np.inf,
-        True,
-        1j,
-    ],
-)
-def test_interval_rejects_invalid_speed_of_light(speed_of_light):
-    with pytest.raises(CausalAccessibilityError):
-        flat_spacetime_interval(
-            1.0,
-            np.ones(3),
-            speed_of_light=speed_of_light,
-        )
-
-
-@pytest.mark.parametrize(
-    "delta_time",
-    [
-        np.nan,
-        np.inf,
-        -np.inf,
-        True,
-        1j,
-    ],
-)
-def test_interval_rejects_invalid_time(delta_time):
-    with pytest.raises(CausalAccessibilityError):
-        flat_spacetime_interval(
-            delta_time,
-            np.ones(3),
-        )
-
-
-# ---------------------------------------------------------------------
-# 5. Accessibilité d'un signal lumineux
-# ---------------------------------------------------------------------
-
-def test_signal_is_accessible_after_light_travel_time():
-    result = flat_spacetime_accessibility(
-        emission_time=0.0,
-        reception_time=2.0,
-        source_position=np.zeros(3),
-        receiver_position=np.array([2.0, 0.0, 0.0]),
-        speed_of_light=1.0,
-    )
-
-    assert isinstance(result, AccessibilityResult)
-    assert result.accessible
-    assert result.propagation_time == pytest.approx(2.0)
-    assert result.light_travel_time == pytest.approx(2.0)
-    assert result.margin == pytest.approx(0.0)
-
-
-def test_signal_is_accessible_with_positive_temporal_margin():
-    result = flat_spacetime_accessibility(
-        emission_time=1.0,
-        reception_time=4.0,
-        source_position=np.zeros(3),
-        receiver_position=np.array([2.0, 0.0, 0.0]),
-        speed_of_light=1.0,
-    )
-
-    assert result.accessible
-    assert result.margin == pytest.approx(1.0)
-
-
-def test_signal_is_not_accessible_before_light_arrival():
-    result = flat_spacetime_accessibility(
-        emission_time=0.0,
-        reception_time=1.0,
-        source_position=np.zeros(3),
-        receiver_position=np.array([2.0, 0.0, 0.0]),
-        speed_of_light=1.0,
-    )
-
-    assert not result.accessible
-    assert result.margin == pytest.approx(-1.0)
-
-
-def test_same_position_allows_zero_propagation_time():
-    result = flat_spacetime_accessibility(
-        emission_time=1.0,
-        reception_time=1.0,
-        source_position=np.zeros(3),
-        receiver_position=np.zeros(3),
-        speed_of_light=1.0,
-    )
-
-    assert result.accessible
-    assert result.spatial_distance == pytest.approx(0.0)
-    assert result.light_travel_time == pytest.approx(0.0)
-    assert result.margin == pytest.approx(0.0)
-
-
-def test_same_position_does_not_allow_reception_before_emission():
-    result = flat_spacetime_accessibility(
-        emission_time=2.0,
-        reception_time=1.0,
-        source_position=np.zeros(3),
-        receiver_position=np.zeros(3),
-        speed_of_light=1.0,
-    )
-
-    assert not result.accessible
-    assert result.margin == pytest.approx(-1.0)
-
-
-def test_accessibility_respects_non_unit_speed_of_light():
-    result = flat_spacetime_accessibility(
-        emission_time=0.0,
-        reception_time=2.0,
-        source_position=np.zeros(3),
-        receiver_position=np.array([6.0, 0.0, 0.0]),
-        speed_of_light=3.0,
-    )
-
-    assert result.accessible
-    assert result.light_travel_time == pytest.approx(2.0)
-    assert result.margin == pytest.approx(0.0)
-
-
-def test_accessibility_is_translation_invariant():
-    first = flat_spacetime_accessibility(
-        0.0,
-        3.0,
-        np.array([0.0, 0.0, 0.0]),
-        np.array([2.0, 0.0, 0.0]),
-    )
-
-    second = flat_spacetime_accessibility(
-        0.0,
-        3.0,
-        np.array([10.0, -5.0, 7.0]),
-        np.array([12.0, -5.0, 7.0]),
-    )
-
-    assert first.spatial_distance == pytest.approx(
-        second.spatial_distance
-    )
-    assert first.margin == pytest.approx(second.margin)
-    assert first.accessible is second.accessible
-
-
-def test_accessibility_is_rotation_invariant():
-    source = np.array([1.0, 2.0, 3.0])
-    receiver = np.array([4.0, 6.0, 3.0])
-
-    angle = np.pi / 4.0
-
-    rotation = np.array(
-        [
-            [np.cos(angle), -np.sin(angle), 0.0],
-            [np.sin(angle), np.cos(angle), 0.0],
-            [0.0, 0.0, 1.0],
-        ]
-    )
-
-    first = flat_spacetime_accessibility(
-        0.0,
-        3.0,
-        source,
-        receiver,
-    )
-
-    second = flat_spacetime_accessibility(
-        0.0,
-        3.0,
-        rotation @ source,
-        rotation @ receiver,
-    )
-
-    assert second.spatial_distance == pytest.approx(
-        first.spatial_distance
-    )
-    assert second.light_travel_time == pytest.approx(
-        first.light_travel_time
-    )
-    assert second.margin == pytest.approx(first.margin)
-    assert second.accessible is first.accessible
-
-
-def test_accessibility_uses_tolerance_at_light_cone_boundary():
-    result = flat_spacetime_accessibility(
-        emission_time=0.0,
-        reception_time=1.0 - 5e-11,
-        source_position=np.zeros(3),
-        receiver_position=np.array([1.0, 0.0, 0.0]),
-        speed_of_light=1.0,
-        tolerance=1e-10,
-    )
-
-    assert result.accessible
-    assert result.margin < 0.0
-
-
-def test_accessibility_rejects_margin_beyond_tolerance():
-    result = flat_spacetime_accessibility(
-        emission_time=0.0,
-        reception_time=1.0 - 1e-6,
-        source_position=np.zeros(3),
-        receiver_position=np.array([1.0, 0.0, 0.0]),
-        speed_of_light=1.0,
-        tolerance=1e-10,
-    )
-
-    assert not result.accessible
-
-
-def test_accessibility_accepts_positive_margin():
-    result = flat_spacetime_accessibility(
-        emission_time=0.0,
-        reception_time=1.5,
-        source_position=np.zeros(3),
-        receiver_position=np.array([1.0, 0.0, 0.0]),
-        speed_of_light=1.0,
-    )
-
-    assert result.accessible
-    assert result.margin > 0.0
-
-
-# ---------------------------------------------------------------------
-# 6. Validation de l'accessibilité
-# ---------------------------------------------------------------------
-
-@pytest.mark.parametrize(
-    ("source", "receiver"),
-    [
-        (np.zeros(2), np.zeros(3)),
-        (np.zeros(3), np.zeros(2)),
-        (np.zeros(4), np.zeros(4)),
-        (
-            np.array([0.0, np.nan, 0.0]),
-            np.zeros(3),
-        ),
-        (
-            np.zeros(3),
-            np.array([0.0, 0.0, np.inf]),
-        ),
-        (
-            np.array([True, False, False]),
-            np.zeros(3),
-        ),
-        (
-            np.zeros(3),
-            np.array([1.0, 0.0, 0.0], dtype=complex) + 1j,
-        ),
-    ],
-)
-def test_accessibility_rejects_invalid_positions(source, receiver):
-    with pytest.raises(CausalAccessibilityError):
-        flat_spacetime_accessibility(
-            0.0,
-            1.0,
-            source,
-            receiver,
-        )
-
-
-@pytest.mark.parametrize(
-    ("emission_time", "reception_time"),
-    [
-        (np.nan, 1.0),
-        (0.0, np.inf),
-        (-np.inf, 1.0),
-        (True, 1.0),
-        (0.0, 1j),
-    ],
-)
-def test_accessibility_rejects_invalid_times(
-    emission_time,
-    reception_time,
-):
-    with pytest.raises(CausalAccessibilityError):
-        flat_spacetime_accessibility(
-            emission_time,
-            reception_time,
-            np.zeros(3),
-            np.ones(3),
-        )
-
-
-@pytest.mark.parametrize(
-    "speed_of_light",
-    [
-        0.0,
-        -1.0,
-        np.nan,
-        np.inf,
-        True,
-        1j,
-    ],
-)
-def test_accessibility_rejects_invalid_speed_of_light(speed_of_light):
-    with pytest.raises(CausalAccessibilityError):
-        flat_spacetime_accessibility(
-            0.0,
-            1.0,
-            np.zeros(3),
-            np.ones(3),
-            speed_of_light=speed_of_light,
-        )
-
-
-@pytest.mark.parametrize(
-    "tolerance",
-    [
-        0.0,
-        -1e-10,
-        np.nan,
-        np.inf,
-        True,
-        1j,
-    ],
-)
-def test_accessibility_rejects_invalid_tolerance(tolerance):
-    with pytest.raises(CausalAccessibilityError):
-        flat_spacetime_accessibility(
-            0.0,
-            1.0,
-            np.zeros(3),
-            np.ones(3),
-            tolerance=tolerance,
-        )
-
-
-# ---------------------------------------------------------------------
-# 7. Ordre temporel coordonné
-# ---------------------------------------------------------------------
-
-@pytest.mark.parametrize(
-    ("first", "second", "expected"),
-    [
-        (1.0, 2.0, -1),
-        (2.0, 1.0, 1),
-        (1.0, 1.0, 0),
-        (-2.0, 0.0, -1),
-        (0.0, -2.0, 1),
-    ],
-)
-def test_causal_ordering(first, second, expected):
-    assert causal_ordering(first, second) == expected
-
-
-@pytest.mark.parametrize(
-    ("first", "second"),
-    [
-        (np.nan, 1.0),
-        (0.0, np.inf),
-        (-np.inf, 0.0),
-        (True, 1.0),
-        (0.0, 1j),
-    ],
-)
-def test_causal_ordering_rejects_invalid_times(first, second):
-    with pytest.raises(CausalAccessibilityError):
-        causal_ordering(first, second)
-
-
-def test_causal_ordering_is_strictly_coordinate_based():
+def classify_causal_character(
+    vector: Any,
+    metric: Any,
+    tolerance: float = 1e-10,
+) -> CausalClassification:
     """
-    causal_ordering compare deux temps coordonnés.
+    Classe un quadrivecteur selon sa norme lorentzienne q = v^T @ g @ v.
 
-    Ce test ne lui attribue pas la fonction d'un test de
-    causalité covariante entre deux événements.
+    Signature conventionnelle : (-, +, +, +)
+        - TIMELIKE : q < -tol_adaptative
+        - NULL     : |q| <= tol_adaptative
+        - SPACELIKE: q > tol_adaptative
     """
+    v = _real_array(vector, "vector", (4,))
+    g = _validate_metric(metric)
+    tol = _real_scalar(tolerance, "tolerance", positive=True)
+
+    try:
+        with np.errstate(all="raise"):
+            q = float(v @ g @ v)
+    except (FloatingPointError, OverflowError) as exc:
+        raise CausalAccessibilityError("Débordement lors du calcul de la pseudo-norme.") from exc
+
+    if not np.isfinite(q):
+        raise CausalAccessibilityError("Pseudo-norme calculée non finie.")
+
+    # Tolérance mise à l'échelle pour éviter les faux classements sur de très grands vecteurs
+    v_norm_sq = float(np.dot(v, v))
+    g_scale = float(np.max(np.abs(g)))
+    echelle = max(1.0, v_norm_sq * g_scale)
+    tol_effective = tol * echelle
+
+    if q < -tol_effective:
+        character = CausalCharacter.TIMELIKE
+    elif q > tol_effective:
+        character = CausalCharacter.SPACELIKE
+    else:
+        character = CausalCharacter.NULL
+
+    return CausalClassification(character=character, norm_squared=q)
+
+
+# ---------------------------------------------------------------------
+# Intervalle de Minkowski
+# ---------------------------------------------------------------------
+
+def flat_spacetime_interval(
+    delta_time: float,
+    spatial_displacement: Any,
+    speed_of_light: float = 1.0,
+) -> float:
+    """
+    Calcule l'intervalle invariant de Minkowski en espace plat :
+        ds² = -(c Δt)² + |Δx|²
+    """
+    dt = _real_scalar(delta_time, "delta_time")
+    c = _real_scalar(speed_of_light, "speed_of_light", positive=True)
+    dx = _real_array(spatial_displacement, "spatial_displacement", (3,))
+
+    distance = _vector_norm(dx)
+
+    try:
+        with np.errstate(all="raise"):
+            cdt = c * dt
+            temporal_term = cdt * cdt
+            spatial_term = distance * distance
+            interval = spatial_term - temporal_term
+    except (FloatingPointError, OverflowError) as exc:
+        raise CausalAccessibilityError("Débordement lors du calcul de l'intervalle.") from exc
+
+    if not np.isfinite(interval):
+        raise CausalAccessibilityError("L'intervalle de Minkowski calculé n'est pas fini.")
+
+    return float(interval)
+
+
+# ---------------------------------------------------------------------
+# Accessibilité d'un signal lumineux
+# ---------------------------------------------------------------------
+
+def flat_spacetime_accessibility(
+    emission_time: float,
+    reception_time: float,
+    source_position: Any,
+    receiver_position: Any,
+    speed_of_light: float = 1.0,
+    tolerance: float = 1e-10,
+) -> AccessibilityResult:
+    """
+    Évalue l'accessibilité causale vers le futur entre deux événements en espace plat.
+
+    Critères stricts :
+        1. Ordre temporel futur : t_reception >= t_emission - tolerance
+        2. Cône de lumière futur : marge = (t_reception - t_emission) - (|x_rec - x_src| / c) >= -tolerance
+    """
+    t_emit = _real_scalar(emission_time, "emission_time")
+    t_receive = _real_scalar(reception_time, "reception_time")
+    c = _real_scalar(speed_of_light, "speed_of_light", positive=True)
+    tol = _real_scalar(tolerance, "tolerance", positive=True)
+
+    source = _real_array(source_position, "source_position", (3,))
+    receiver = _real_array(receiver_position, "receiver_position", (3,))
+
+    try:
+        with np.errstate(all="raise"):
+            displacement = receiver - source
+            distance = _vector_norm(displacement)
+            propagation_time = t_receive - t_emit
+            light_travel_time = distance / c
+            margin = propagation_time - light_travel_time
+    except (FloatingPointError, OverflowError) as exc:
+        raise CausalAccessibilityError("Débordement lors du calcul cinématique.") from exc
+
+    if not (np.isfinite(propagation_time) and np.isfinite(light_travel_time) and np.isfinite(margin)):
+        raise CausalAccessibilityError("Résultats cinématiques non finis.")
+
+    # Condition causale : réception dans le futur ET à l'intérieur/sur le cône de lumière
+    causalement_accessible = bool(propagation_time >= -tol and margin >= -tol)
+
+    return AccessibilityResult(
+        accessible=causalement_accessible,
+        propagation_time=float(propagation_time),
+        light_travel_time=float(light_travel_time),
+        spatial_distance=float(distance),
+        margin=float(margin),
+    )
+
+
+# ---------------------------------------------------------------------
+# Ordre temporel coordonné
+# ---------------------------------------------------------------------
+
+def causal_ordering(
+    first_time: float,
+    second_time: float,
+    tolerance: float = 1e-12,
+) -> int:
+    """
+    Compare deux temps coordonnés avec tolérance numérique.
+
+    Retourne :
+        -1 si first_time < second_time - tolerance
+         0 si |first_time - second_time| <= tolerance
+         1 si first_time > second_time + tolerance
+    """
+    t1 = _real_scalar(first_time, "first_time")
+    t2 = _real_scalar(second_time, "second_time")
+    tol = _real_scalar(tolerance, "tolerance", nonnegative=True)
+
+    if t1 < t2 - tol:
+        return -1
+    if t1 > t2 + tol:
+        return 1
+    return 0
+
+
+# ---------------------------------------------------------------------
+# Tests de robustesse et auto-vérification
+# ---------------------------------------------------------------------
+
+def _run_self_tests() -> None:
+    """Suite de vérifications analytiques et numériques."""
+    eta = np.diag([-1.0, 1.0, 1.0, 1.0])
+
+    # 1. Classification causale standard
+    v_time = [2.0, 0.0, 0.0, 1.0]   # -(2)^2 + 1^2 = -3 < 0 -> TIMELIKE
+    v_null = [1.0, 1.0, 0.0, 0.0]   # -(1)^2 + 1^2 = 0 -> NULL
+    v_space = [1.0, 2.0, 0.0, 0.0]  # -(1)^2 + 2^2 = +3 > 0 -> SPACELIKE
+
+    assert classify_causal_character(v_time, eta).character == CausalCharacter.TIMELIKE
+    assert classify_causal_character(v_null, eta).character == CausalCharacter.NULL
+    assert classify_causal_character(v_space, eta).character == CausalCharacter.SPACELIKE
+
+    # 2. Invariance par changement d'échelle de grand vecteur (anti-overflow)
+    v_huge_null = [1e150, 1e150, 0.0, 0.0]
+    assert classify_causal_character(v_huge_null, eta).character == CausalCharacter.NULL
+
+    # 3. Intervalle de Minkowski
+    assert np.isclose(flat_spacetime_interval(2.0, [0.0, 0.0, 1.0], speed_of_light=1.0), -3.0)
+
+    # 4. Accessibilité causale (futur vs passé)
+    # Signal vers le futur direct
+    res_futur = flat_spacetime_accessibility(
+        emission_time=0.0,
+        reception_time=5.0,
+        source_position=[0.0, 0.0, 0.0],
+        receiver_position=[3.0, 0.0, 0.0],
+        speed_of_light=1.0,
+    )
+    assert res_futur.accessible is True
+    assert np.isclose(res_futur.spatial_distance, 3.0)
+    assert np.isclose(res_futur.margin, 2.0)
+
+    # Signal vers le passé (non causal même si la distance spatiale correspondrait)
+    res_passe = flat_spacetime_accessibility(
+        emission_time=5.0,
+        reception_time=0.0,
+        source_position=[0.0, 0.0, 0.0],
+        receiver_position=[3.0, 0.0, 0.0],
+        speed_of_light=1.0,
+    )
+    assert res_passe.accessible is False
+
+    # 5. Détection des erreurs d'entrées
+    cas_invalides: Sequence[Tuple[Any, ...]] = [
+        ([1.0, 0.0], eta),                     # Dimension incorrecte
+        ([True, 1.0, 0.0, 0.0], eta),          # Booléen
+        ([1.0, 1.0, 0.0, 1j], eta),            # Complexe
+        ([1.0, 0.0, 0.0, 0.0], np.eye(4)),     # Métrique euclidienne (+,+,+,+) rejetée
+    ]
+    for vec, g in cas_invalides:
+        try:
+            classify_causal_character(vec, g)
+        except CausalAccessibilityError:
+            pass
+        else:
+            raise AssertionError(f"Entrée invalide non rejetée : {vec}, {g}")
+
+    # 6. Ordre temporel
     assert causal_ordering(1.0, 2.0) == -1
     assert causal_ordering(2.0, 1.0) == 1
-    assert causal_ordering(2.0, 2.0) == 0
+    assert causal_ordering(1.0, 1.0 + 1e-15) == 0
+
+    print("causal_accessibility.py : tests de robustesse validés avec succès.")
 
 
-# ---------------------------------------------------------------------
-# 8. Cohérence analytique
-# ---------------------------------------------------------------------
-
-def test_light_cone_boundary_matches_minkowski_null_interval():
-    distance = 5.0
-    speed_of_light = 2.0
-    travel_time = distance / speed_of_light
-
-    interval = flat_spacetime_interval(
-        delta_time=travel_time,
-        spatial_displacement=np.array(
-            [distance, 0.0, 0.0]
-        ),
-        speed_of_light=speed_of_light,
-    )
-
-    accessibility = flat_spacetime_accessibility(
-        emission_time=0.0,
-        reception_time=travel_time,
-        source_position=np.zeros(3),
-        receiver_position=np.array(
-            [distance, 0.0, 0.0]
-        ),
-        speed_of_light=speed_of_light,
-    )
-
-    assert interval == pytest.approx(0.0)
-    assert accessibility.accessible
-    assert accessibility.margin == pytest.approx(0.0)
-
-
-def test_timelike_reception_event_is_accessible():
-    distance = 3.0
-    speed_of_light = 2.0
-    propagation_time = 2.0
-
-    interval = flat_spacetime_interval(
-        delta_time=propagation_time,
-        spatial_displacement=np.array(
-            [distance, 0.0, 0.0]
-        ),
-        speed_of_light=speed_of_light,
-    )
-
-    accessibility = flat_spacetime_accessibility(
-        0.0,
-        propagation_time,
-        np.zeros(3),
-        np.array([distance, 0.0, 0.0]),
-        speed_of_light=speed_of_light,
-    )
-
-    assert interval < 0.0
-    assert accessibility.accessible
-
-
-def test_spacelike_reception_event_is_not_accessible():
-    distance = 5.0
-    speed_of_light = 2.0
-    propagation_time = 2.0
-
-    interval = flat_spacetime_interval(
-        delta_time=propagation_time,
-        spatial_displacement=np.array(
-            [distance, 0.0, 0.0]
-        ),
-        speed_of_light=speed_of_light,
-    )
-
-    accessibility = flat_spacetime_accessibility(
-        0.0,
-        propagation_time,
-        np.zeros(3),
-        np.array([distance, 0.0, 0.0]),
-        speed_of_light=speed_of_light,
-    )
-
-    assert interval > 0.0
-    assert not accessibility.accessible
-
-
-def test_accessibility_margin_matches_interval_sign():
-    """
-    Pour un événement de réception postérieur à l'émission,
-    en espace plat et pour c > 0 :
-
-        marge = Δt - distance/c
-
-    Le signe de la marge doit correspondre à l'opposé du signe
-    de l'intervalle de Minkowski avec la signature (-,+,+,+).
-    """
-    cases = [
-        (3.0, 2.0, 2.0),
-        (5.0, 2.0, 2.0),
-        (4.0, 2.0, 2.0),
-    ]
-
-    for distance, speed, delta_time in cases:
-        interval = flat_spacetime_interval(
-            delta_time,
-            np.array([distance, 0.0, 0.0]),
-            speed_of_light=speed,
-        )
-
-        result = flat_spacetime_accessibility(
-            0.0,
-            delta_time,
-            np.zeros(3),
-            np.array([distance, 0.0, 0.0]),
-            speed_of_light=speed,
-        )
-
-        if result.margin > TOL:
-            assert interval < 0.0
-            assert result.accessible
-
-        elif result.margin < -TOL:
-            assert interval > 0.0
-            assert not result.accessible
-
-        else:
-            assert interval == pytest.approx(0.0, abs=TOL)
-            assert result.accessible
+if __name__ == "__main__":
+    _run_self_tests()
