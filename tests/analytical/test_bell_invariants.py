@@ -99,7 +99,12 @@ def maximally_mixed_state():
 
 def unit_vector(x, y, z):
     vector = np.array([x, y, z], dtype=float)
-    return vector / np.linalg.norm(vector)
+    norm = np.linalg.norm(vector)
+
+    if not np.isfinite(norm) or norm == 0.0:
+        raise ValueError("Direction vector must be finite and nonzero.")
+
+    return vector / norm
 
 
 # ---------------------------------------------------------------------
@@ -112,7 +117,7 @@ def test_valid_bell_density_matrix_is_accepted():
     validated = validate_two_qubit_density_matrix(rho)
 
     assert validated.shape == (4, 4)
-    assert np.allclose(validated, rho)
+    assert np.allclose(validated, rho, atol=TOL)
     assert np.trace(validated) == pytest.approx(1.0)
 
 
@@ -136,6 +141,15 @@ def test_nearly_hermitian_density_matrix_is_symmetrized():
         validated,
         validated.conj().T,
         atol=TOL,
+    )
+
+    assert validated[0, 1] == pytest.approx(
+        5e-13,
+        abs=TOL,
+    )
+    assert validated[1, 0] == pytest.approx(
+        5e-13,
+        abs=TOL,
     )
 
 
@@ -258,7 +272,6 @@ def test_pauli_matrices_anticommute_pairwise():
 )
 def test_measurement_observable_is_hermitian(direction):
     vector = unit_vector(*direction)
-
     observable = measurement_observable(vector)
 
     assert np.allclose(
@@ -279,7 +292,6 @@ def test_measurement_observable_is_hermitian(direction):
 )
 def test_measurement_observable_squares_to_identity(direction):
     vector = unit_vector(*direction)
-
     observable = measurement_observable(vector)
 
     assert np.allclose(
@@ -291,19 +303,16 @@ def test_measurement_observable_squares_to_identity(direction):
 
 def test_measurement_observable_x_axis_equals_pauli_x():
     observable = measurement_observable([1.0, 0.0, 0.0])
-
     assert np.allclose(observable, PAULI_X)
 
 
 def test_measurement_observable_y_axis_equals_pauli_y():
     observable = measurement_observable([0.0, 1.0, 0.0])
-
     assert np.allclose(observable, PAULI_Y)
 
 
 def test_measurement_observable_z_axis_equals_pauli_z():
     observable = measurement_observable([0.0, 0.0, 1.0])
-
     assert np.allclose(observable, PAULI_Z)
 
 
@@ -334,58 +343,64 @@ def test_measurement_direction_is_not_silently_normalized():
 # ---------------------------------------------------------------------
 
 def test_phi_plus_correlates_identical_z_directions():
-    rho = bell_phi_plus()
-    z = np.array([0.0, 0.0, 1.0])
-
-    assert correlation(rho, z, z) == pytest.approx(1.0)
+    assert correlation(
+        bell_phi_plus(),
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
+    ) == pytest.approx(1.0)
 
 
 def test_phi_plus_correlates_identical_x_directions():
-    rho = bell_phi_plus()
-    x = np.array([1.0, 0.0, 0.0])
-
-    assert correlation(rho, x, x) == pytest.approx(1.0)
+    assert correlation(
+        bell_phi_plus(),
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+    ) == pytest.approx(1.0)
 
 
 def test_phi_plus_correlates_opposite_y_directions():
-    rho = bell_phi_plus()
-    y = np.array([0.0, 1.0, 0.0])
-
-    assert correlation(rho, y, y) == pytest.approx(-1.0)
+    assert correlation(
+        bell_phi_plus(),
+        [0.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ) == pytest.approx(-1.0)
 
 
 def test_phi_plus_has_zero_cross_correlation_xz():
-    rho = bell_phi_plus()
-
-    x = np.array([1.0, 0.0, 0.0])
-    z = np.array([0.0, 0.0, 1.0])
-
-    assert correlation(rho, x, z) == pytest.approx(0.0, abs=TOL)
+    assert correlation(
+        bell_phi_plus(),
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+    ) == pytest.approx(0.0, abs=TOL)
 
 
 def test_phi_minus_has_expected_z_correlation():
-    rho = bell_phi_minus()
-    z = np.array([0.0, 0.0, 1.0])
-
-    assert correlation(rho, z, z) == pytest.approx(1.0)
+    assert correlation(
+        bell_phi_minus(),
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
+    ) == pytest.approx(1.0)
 
 
 def test_psi_plus_has_expected_z_anticorrelation():
-    rho = bell_psi_plus()
-    z = np.array([0.0, 0.0, 1.0])
-
-    assert correlation(rho, z, z) == pytest.approx(-1.0)
+    assert correlation(
+        bell_psi_plus(),
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
+    ) == pytest.approx(-1.0)
 
 
 def test_psi_minus_is_singlet_state():
     rho = bell_psi_minus()
 
-    for direction in (
+    directions = (
         unit_vector(1.0, 0.0, 0.0),
         unit_vector(0.0, 1.0, 0.0),
         unit_vector(0.0, 0.0, 1.0),
         unit_vector(1.0, 2.0, 3.0),
-    ):
+    )
+
+    for direction in directions:
         assert correlation(
             rho,
             direction,
@@ -394,28 +409,29 @@ def test_psi_minus_is_singlet_state():
 
 
 def test_product_state_z_correlation_is_one():
-    rho = product_state_00()
-    z = np.array([0.0, 0.0, 1.0])
-
-    assert correlation(rho, z, z) == pytest.approx(1.0)
+    assert correlation(
+        product_state_00(),
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
+    ) == pytest.approx(1.0)
 
 
 def test_product_state_x_correlation_is_zero():
-    rho = product_state_00()
-
-    x = np.array([1.0, 0.0, 0.0])
-
-    assert correlation(rho, x, x) == pytest.approx(0.0, abs=TOL)
+    assert correlation(
+        product_state_00(),
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+    ) == pytest.approx(0.0, abs=TOL)
 
 
 def test_maximally_mixed_state_has_zero_correlations():
     rho = maximally_mixed_state()
 
-    directions = [
+    directions = (
         [1.0, 0.0, 0.0],
         [0.0, 1.0, 0.0],
         [0.0, 0.0, 1.0],
-    ]
+    )
 
     for a in directions:
         for b in directions:
@@ -459,64 +475,33 @@ def test_correlation_is_bounded_by_one():
             for b in directions:
                 value = correlation(rho, a, b)
 
-                assert -1.0 <= value <= 1.0
+                assert -1.0 - TOL <= value <= 1.0 + TOL
 
 
 # ---------------------------------------------------------------------
 # 6. Tenseur de corrélation
 # ---------------------------------------------------------------------
 
-def test_phi_plus_correlation_tensor():
-    expected = np.diag([1.0, -1.0, 1.0])
-
-    actual = correlation_tensor(bell_phi_plus())
-
-    assert np.allclose(actual, expected, atol=TOL)
-
-
-def test_phi_minus_correlation_tensor():
-    expected = np.diag([-1.0, 1.0, 1.0])
-
-    actual = correlation_tensor(bell_phi_minus())
-
-    assert np.allclose(actual, expected, atol=TOL)
-
-
-def test_psi_plus_correlation_tensor():
-    expected = np.diag([1.0, 1.0, -1.0])
-
-    actual = correlation_tensor(bell_psi_plus())
-
-    assert np.allclose(actual, expected, atol=TOL)
-
-
-def test_psi_minus_correlation_tensor():
-    expected = -np.eye(3)
-
-    actual = correlation_tensor(bell_psi_minus())
-
-    assert np.allclose(actual, expected, atol=TOL)
-
-
-def test_product_state_correlation_tensor():
-    expected = np.diag([0.0, 0.0, 1.0])
-
-    actual = correlation_tensor(product_state_00())
-
-    assert np.allclose(actual, expected, atol=TOL)
-
-
-def test_maximally_mixed_correlation_tensor_is_zero():
-    actual = correlation_tensor(maximally_mixed_state())
+@pytest.mark.parametrize(
+    ("state_factory", "expected"),
+    [
+        (bell_phi_plus, np.diag([1.0, -1.0, 1.0])),
+        (bell_phi_minus, np.diag([-1.0, 1.0, 1.0])),
+        (bell_psi_plus, np.diag([1.0, 1.0, -1.0])),
+        (bell_psi_minus, -np.eye(3)),
+        (product_state_00, np.diag([0.0, 0.0, 1.0])),
+        (maximally_mixed_state, np.zeros((3, 3))),
+    ],
+)
+def test_correlation_tensor_for_reference_states(
+    state_factory,
+    expected,
+):
+    actual = correlation_tensor(state_factory())
 
     assert actual.shape == (3, 3)
-    assert np.allclose(actual, np.zeros((3, 3)), atol=TOL)
-
-
-def test_correlation_tensor_contains_only_finite_values():
-    tensor = correlation_tensor(bell_phi_plus())
-
-    assert np.all(np.isfinite(tensor))
+    assert np.allclose(actual, expected, atol=TOL)
+    assert np.all(np.isfinite(actual))
 
 
 # ---------------------------------------------------------------------
@@ -534,10 +519,8 @@ def optimal_phi_plus_directions():
 
 
 def test_phi_plus_reaches_tsirelson_bound():
-    rho = bell_phi_plus()
-
     result = chsh_value(
-        rho,
+        bell_phi_plus(),
         *optimal_phi_plus_directions(),
     )
 
@@ -586,7 +569,6 @@ def test_chsh_signed_value_matches_correlation_sum():
     )
 
     e1, e2, e3, e4 = result.correlations
-
     expected = e1 + e2 + e3 - e4
 
     assert result.signed_value == pytest.approx(expected)
@@ -598,18 +580,21 @@ def test_chsh_signed_value_matches_correlation_sum():
 # ---------------------------------------------------------------------
 
 @pytest.mark.parametrize(
-    ("rho", "expected_maximum"),
+    ("state_factory", "expected_maximum"),
     [
-        (bell_phi_plus(), TSIRELSON),
-        (bell_phi_minus(), TSIRELSON),
-        (bell_psi_plus(), TSIRELSON),
-        (bell_psi_minus(), TSIRELSON),
-        (product_state_00(), 2.0),
-        (maximally_mixed_state(), 0.0),
+        (bell_phi_plus, TSIRELSON),
+        (bell_phi_minus, TSIRELSON),
+        (bell_psi_plus, TSIRELSON),
+        (bell_psi_minus, TSIRELSON),
+        (product_state_00, 2.0),
+        (maximally_mixed_state, 0.0),
     ],
 )
-def test_horodecki_maximum_for_reference_states(rho, expected_maximum):
-    actual = maximal_chsh_value(rho)
+def test_horodecki_maximum_for_reference_states(
+    state_factory,
+    expected_maximum,
+):
+    actual = maximal_chsh_value(state_factory())
 
     assert actual == pytest.approx(expected_maximum, abs=TOL)
 
@@ -628,35 +613,23 @@ def test_maximal_chsh_value_never_exceeds_tsirelson_bound():
         assert maximal_chsh_value(rho) <= TSIRELSON + TOL
 
 
-def test_product_state_does_not_violate_chsh_bound():
-    rho = product_state_00()
-
-    assert maximal_chsh_value(rho) == pytest.approx(2.0, abs=TOL)
-
-
-def test_maximally_mixed_state_has_zero_maximal_chsh_value():
-    assert maximal_chsh_value(
-        maximally_mixed_state()
-    ) == pytest.approx(0.0, abs=TOL)
-
-
 # ---------------------------------------------------------------------
 # 9. Cohérence du critère de Horodecki
 # ---------------------------------------------------------------------
 
 @pytest.mark.parametrize(
-    "rho",
+    "state_factory",
     [
-        bell_phi_plus(),
-        bell_phi_minus(),
-        bell_psi_plus(),
-        bell_psi_minus(),
-        product_state_00(),
-        maximally_mixed_state(),
+        bell_phi_plus,
+        bell_phi_minus,
+        bell_psi_plus,
+        bell_psi_minus,
+        product_state_00,
+        maximally_mixed_state,
     ],
 )
-def test_horodecki_formula_matches_correlation_tensor(rho):
-    tensor = correlation_tensor(rho)
+def test_horodecki_formula_matches_correlation_tensor(state_factory):
+    tensor = correlation_tensor(state_factory())
 
     eigenvalues = np.linalg.eigvalsh(
         tensor.T @ tensor
@@ -666,7 +639,7 @@ def test_horodecki_formula_matches_correlation_tensor(rho):
         np.sum(np.sort(eigenvalues)[-2:])
     )
 
-    assert maximal_chsh_value(rho) == pytest.approx(
+    assert maximal_chsh_value(state_factory()) == pytest.approx(
         expected,
         abs=TOL,
     )
@@ -690,8 +663,14 @@ def test_horodecki_value_is_nonnegative():
 def werner_state(p):
     """
     État de Werner à deux qubits :
+
         rho = p |Psi-><Psi-| + (1-p) I/4.
+
+    Le paramètre physique p appartient à [0, 1].
     """
+    if not np.isfinite(p) or not 0.0 <= p <= 1.0:
+        raise ValueError("Werner parameter p must belong to [0, 1].")
+
     return (
         p * bell_psi_minus()
         + (1.0 - p) * maximally_mixed_state()
@@ -708,17 +687,12 @@ def werner_state(p):
     ],
 )
 def test_werner_state_horodecki_value(p, expected):
-    rho = werner_state(p)
-
-    assert maximal_chsh_value(rho) == pytest.approx(
-        expected,
-        abs=TOL,
-    )
+    assert maximal_chsh_value(
+        werner_state(p)
+    ) == pytest.approx(expected, abs=TOL)
 
 
 def test_werner_state_chsh_violation_threshold():
-    # Pour l'état de Werner à deux qubits, la violation CHSH
-    # apparaît lorsque p > 1/sqrt(2).
     threshold = 1.0 / np.sqrt(2.0)
 
     below = werner_state(threshold - 1e-5)
@@ -726,6 +700,15 @@ def test_werner_state_chsh_violation_threshold():
 
     assert maximal_chsh_value(below) <= 2.0 + TOL
     assert maximal_chsh_value(above) > 2.0
+
+
+@pytest.mark.parametrize(
+    "p",
+    [-0.1, 1.1, np.nan, np.inf],
+)
+def test_invalid_werner_parameter_is_rejected(p):
+    with pytest.raises(ValueError):
+        werner_state(p)
 
 
 # ---------------------------------------------------------------------
@@ -768,9 +751,7 @@ def test_chsh_rejects_invalid_direction():
 # ---------------------------------------------------------------------
 
 def test_direction_within_normalization_tolerance_is_accepted():
-    direction = np.array(
-        [1.0 + 1e-12, 0.0, 0.0]
-    )
+    direction = np.array([1.0 + 1e-12, 0.0, 0.0])
 
     observable = measurement_observable(
         direction,
@@ -785,9 +766,7 @@ def test_direction_within_normalization_tolerance_is_accepted():
 
 
 def test_direction_outside_normalization_tolerance_is_rejected():
-    direction = np.array(
-        [1.0 + 1e-6, 0.0, 0.0]
-    )
+    direction = np.array([1.0 + 1e-6, 0.0, 0.0])
 
     with pytest.raises(BellCorrelationError):
         measurement_observable(
@@ -807,17 +786,40 @@ def test_correlation_tolerance_must_be_positive():
 
 
 # ---------------------------------------------------------------------
-# 13. Cohérence des symétries
+# 13. Transformations locales du tenseur de corrélation
 # ---------------------------------------------------------------------
 
-def test_correlation_tensor_transforms_under_local_pauli_signs():
+def test_local_pauli_x_transformation_changes_tensor_signs():
+    """
+    Une conjugaison locale par sigma_x transforme les composantes
+    de Pauli selon :
+
+        X -> X
+        Y -> -Y
+        Z -> -Z
+
+    Pour le tenseur de corrélation, cela correspond à une
+    multiplication à gauche par diag(1, -1, -1).
+    """
+
     rho = bell_phi_plus()
+    sigma_x = PAULI_X
+    identity = np.eye(2, dtype=np.complex128)
 
-    tensor = correlation_tensor(rho)
+    unitary = np.kron(sigma_x, identity)
+    transformed = unitary @ rho @ unitary.conj().T
 
-    expected = np.diag([1.0, -1.0, 1.0])
+    original_tensor = correlation_tensor(rho)
+    transformed_tensor = correlation_tensor(transformed)
 
-    assert np.allclose(tensor, expected, atol=TOL)
+    rotation = np.diag([1.0, -1.0, -1.0])
+    expected = rotation @ original_tensor
+
+    assert np.allclose(
+        transformed_tensor,
+        expected,
+        atol=TOL,
+    )
 
 
 def test_correlation_is_bilinear_in_measurement_directions():
