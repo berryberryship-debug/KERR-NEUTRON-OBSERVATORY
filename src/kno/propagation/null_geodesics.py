@@ -1,3 +1,4 @@
+
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
@@ -11,19 +12,21 @@ Module : propagation des géodésiques nulles dans Kerr.
 Responsabilité
 --------------
 Construire et intégrer des géodésiques nulles dans la métrique
-de Kerr, à partir de l'interface officielle ``spacetime.kerr``.
+de Kerr, à partir de l'interface officielle :
 
-Périmètre actuel
-----------------
-Le constructeur ``make_ray_from_impact_parameter`` décrit un rayon
-initial équatorial :
+    kno.spacetime.kerr_metric
+
+Périmètre
+---------
+Le constructeur make_ray_from_impact_parameter décrit un rayon
+initial strictement équatorial :
 
     theta = pi / 2
     k^theta = 0
     Q = 0
 
-Le module ne prétend donc pas encore fournir un propagateur
-arbitraire dans tout l'espace des constantes de Carter.
+Le module ne constitue pas encore un propagateur arbitraire
+dans tout l'espace des constantes de Carter.
 
 Convention
 ----------
@@ -33,27 +36,21 @@ Convention
 
 Équation géodésique
 -------------------
-Pour x^mu(lambda) :
-
-    d²x^mu/dlambda²
-        + Gamma^mu_{alpha beta}
-          dx^alpha/dlambda
-          dx^beta/dlambda
-        = 0
-
-soit, avec k^mu = dx^mu/dlambda :
-
     dx^mu/dlambda = k^mu
 
-    dk^mu/dlambda
-        = -Gamma^mu_{alpha beta} k^alpha k^beta
+    dk^mu/dlambda =
+        -Gamma^mu_{alpha beta} k^alpha k^beta
 
 Important
 ---------
-Une erreur géométrique pendant l'intégration est propagée comme
-une erreur explicite. Elle n'est jamais remplacée par une dérivée
-nulle, car cela pourrait produire une trajectoire numériquement
-plausible mais physiquement fausse.
+Aucune erreur géométrique ne doit être remplacée par une
+dérivée nulle.
+
+Une intégration interrompue à l'horizon n'est pas assimilée
+à une trajectoire complète de diffusion.
+
+La déflexion n'est mesurée que pour un rayon ressortant
+ayant retrouvé une région extérieure suffisamment éloignée.
 """
 
 from __future__ import annotations
@@ -65,11 +62,12 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.integrate import solve_ivp
 
-from kno.spacetime.kerr import (
+from kno.spacetime.kerr_metric import (
     KerrParameters,
     metric,
     outer_horizon_radius,
 )
+
 from kno.spacetime.kerr_christoffel import (
     ChristoffelError,
     numerical_christoffel,
@@ -80,7 +78,7 @@ FloatArray = NDArray[np.float64]
 
 
 class GeodesicError(ValueError):
-    """Erreur lors de la construction ou de l'intégration."""
+    """Erreur de construction, de propagation ou de mesure."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,9 +89,11 @@ class NullRay:
     Parameters
     ----------
     position :
-        ``(t, r, theta, phi)``.
+        Coordonnées (t, r, theta, phi).
+
     wave_vector :
-        ``k^mu = dx^mu/dlambda``.
+        Vecteur tangent contravariant k^mu.
+
     affine_param :
         Valeur initiale du paramètre affine.
     """
@@ -103,8 +103,14 @@ class NullRay:
     affine_param: float = 0.0
 
     def __post_init__(self) -> None:
-        position = np.asarray(self.position, dtype=float)
-        wave_vector = np.asarray(self.wave_vector, dtype=float)
+        try:
+            position = np.asarray(self.position, dtype=float)
+            wave_vector = np.asarray(self.wave_vector, dtype=float)
+            affine_param = float(self.affine_param)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise GeodesicError(
+                f"État initial non convertible en valeurs numériques : {exc}"
+            ) from exc
 
         if position.shape != (4,):
             raise GeodesicError(
@@ -127,11 +133,24 @@ class NullRay:
                 "wave_vector contient des valeurs non finies."
             )
 
-        affine_param = float(self.affine_param)
-
         if not np.isfinite(affine_param):
             raise GeodesicError(
                 "affine_param doit être fini."
+            )
+
+        if position[1] <= 0.0:
+            raise GeodesicError(
+                "La coordonnée radiale initiale doit être positive."
+            )
+
+        if not (0.0 < position[2] < np.pi):
+            raise GeodesicError(
+                "La coordonnée theta initiale doit appartenir à (0, pi)."
+            )
+
+        if np.linalg.norm(wave_vector) == 0.0:
+            raise GeodesicError(
+                "Le vecteur tangent initial ne peut pas être nul."
             )
 
         object.__setattr__(
@@ -167,7 +186,7 @@ def _delta(
     M: float,
     a: float,
 ) -> float:
-    """Delta = r² - 2 M r + a²."""
+    """Delta = r² - 2Mr + a²."""
     return r * r - 2.0 * M * r + a * a
 
 
@@ -175,35 +194,139 @@ def _validate_positive_finite(
     value: float,
     name: str,
 ) -> float:
-    value = float(value)
+    try:
+        value = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise GeodesicError(
+            f"{name} doit être numérique."
+        ) from exc
+
+    if not np.isfinite(value) or value <= 0.0:
+        raise GeodesicError(
+            f"{name} doit être fini et strictement positif."
+        )
+
+    return value
+
+
+def _validate_finite(
+    value: float,
+    name: str,
+) -> float:
+    try:
+        value = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise GeodesicError(
+            f"{name} doit être numérique."
+        ) from exc
 
     if not np.isfinite(value):
         raise GeodesicError(
             f"{name} doit être fini."
         )
 
-    if value <= 0.0:
-        raise GeodesicError(
-            f"{name} doit être strictement positif."
-        )
-
     return value
 
 
-def _validate_theta(theta: float) -> float:
-    theta = float(theta)
+def _validate_equatorial_theta(
+    theta: float,
+) -> float:
+    """
+    Vérifie la restriction équatoriale du constructeur.
 
-    if not np.isfinite(theta):
+    Le potentiel de Carter utilisé ici suppose Q = 0.
+    """
+    theta = _validate_finite(theta, "theta")
+
+    tolerance = 1e-12
+
+    if abs(theta - np.pi / 2.0) > tolerance:
         raise GeodesicError(
-            "theta doit être fini."
+            "Ce constructeur est strictement équatorial : "
+            "theta doit être égal à pi/2."
         )
 
-    if not (0.0 < theta < np.pi):
+    return float(np.pi / 2.0)
+
+
+def _validate_kerr_parameters(
+    params: KerrParameters,
+) -> tuple[float, float]:
+    if not isinstance(params, KerrParameters):
         raise GeodesicError(
-            "theta doit appartenir strictement à (0, pi)."
+            "params doit être une instance de KerrParameters."
         )
 
-    return theta
+    try:
+        M = float(params.M)
+        a = float(params.a)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise GeodesicError(
+            "Paramètres de Kerr non numériques."
+        ) from exc
+
+    if not np.isfinite(M) or M <= 0.0:
+        raise GeodesicError(
+            "La masse M doit être finie et strictement positive."
+        )
+
+    if not np.isfinite(a):
+        raise GeodesicError(
+            "Le spin a doit être fini."
+        )
+
+    if abs(a) > M:
+        raise GeodesicError(
+            "La condition de Kerr |a| <= M n'est pas respectée."
+        )
+
+    return M, a
+
+
+def _metric_matrix(
+    r: float,
+    theta: float,
+    params: KerrParameters,
+) -> FloatArray:
+    try:
+        g = np.asarray(
+            metric(r, theta, params),
+            dtype=float,
+        )
+    except Exception as exc:
+        raise GeodesicError(
+            f"Échec du calcul de la métrique à r={r:.12g} : {exc}"
+        ) from exc
+
+    if g.shape != (4, 4):
+        raise GeodesicError(
+            f"La métrique doit avoir la forme (4,4), reçu {g.shape}."
+        )
+
+    if not np.all(np.isfinite(g)):
+        raise GeodesicError(
+            "La métrique contient des valeurs non finies."
+        )
+
+    return g
+
+
+def _null_residual(
+    g: FloatArray,
+    k: FloatArray,
+) -> float:
+    return float(k @ g @ k)
+
+
+def _null_tolerance_scale(
+    g: FloatArray,
+    k: FloatArray,
+) -> float:
+    return max(
+        1.0,
+        float(np.linalg.norm(g, ord=np.inf))
+        * float(np.linalg.norm(k)) ** 2,
+    )
 
 
 def make_ray_from_impact_parameter(
@@ -215,70 +338,70 @@ def make_ray_from_impact_parameter(
     theta: float = np.pi / 2.0,
 ) -> NullRay:
     """
-    Construit un rayon nul équatorial à partir de son paramètre
-    d'impact asymptotique b = L_z / E.
+    Construit un rayon nul équatorial.
+
+    Paramètre d'impact :
+
+        b = Lz / E
+
+    Le signe de b est conservé :
+        b > 0 : moment angulaire positif ;
+        b < 0 : moment angulaire négatif.
 
     Le rayon est initialement dirigé vers les r décroissants.
 
-    Pour le cas équatorial :
+    Potentiel radial :
+
+        R(r) = P² - Delta[(Lz - aE)² + Q]
+
+        P = E(r² + a²) - aLz
 
         Q = 0
 
-    et le potentiel radial est
-
-        R(r)
-          = P² - Delta [ (L_z - a E)² + Q ]
-
-    avec
-
-        P = E(r² + a²) - a L_z.
-
-    La construction utilisée ici est donc spécialisée au plan
-    équatorial.
+    Le vecteur tangent est construit à partir des équations
+    séparées de Kerr.
     """
-    if not isinstance(params, KerrParameters):
+    M, a = _validate_kerr_parameters(params)
+
+    b = _validate_finite(
+        impact_parameter,
+        "impact_parameter",
+    )
+
+    E = _validate_positive_finite(
+        energy,
+        "energy",
+    )
+
+    r = _validate_positive_finite(
+        r_start,
+        "r_start",
+    )
+
+    theta = _validate_equatorial_theta(theta)
+
+    try:
+        r_plus = float(outer_horizon_radius(params))
+    except Exception as exc:
         raise GeodesicError(
-            "params doit être une instance de KerrParameters."
-        )
+            f"Impossible de calculer l'horizon extérieur : {exc}"
+        ) from exc
 
-    b = float(impact_parameter)
-    E = float(energy)
-
-    if not np.isfinite(b):
+    if not np.isfinite(r_plus):
         raise GeodesicError(
-            "impact_parameter doit être fini."
+            "Le rayon de l'horizon extérieur n'est pas fini."
         )
-
-    if not np.isfinite(E) or E <= 0.0:
-        raise GeodesicError(
-            "energy doit être fini et strictement positif."
-        )
-
-    r = _validate_positive_finite(r_start, "r_start")
-    theta = _validate_theta(theta)
-
-    M = float(params.M)
-    a = float(params.a)
-
-    r_plus = float(outer_horizon_radius(params))
 
     if r <= r_plus:
         raise GeodesicError(
-            f"r_start={r:.8g} est à l'intérieur ou sur l'horizon "
-            f"extérieur r+={r_plus:.8g}."
+            f"r_start={r:.12g} est à l'intérieur ou sur l'horizon "
+            f"extérieur r+={r_plus:.12g}."
         )
 
-    # Pour une construction asymptotique propre, on exige une
-    # marge raisonnable au-dessus de l'horizon.
     if r <= 1.05 * r_plus:
         raise GeodesicError(
-            f"r_start={r:.8g} est trop proche de r+={r_plus:.8g}."
-        )
-
-    if np.isclose(np.sin(theta), 0.0):
-        raise GeodesicError(
-            "La construction par impact parameter équatorial "
-            "n'est pas définie aux pôles."
+            "r_start est trop proche de l'horizon pour cette "
+            "construction asymptotique."
         )
 
     Lz = b * E
@@ -287,20 +410,44 @@ def make_ray_from_impact_parameter(
     sigma = _sigma(r, theta, a)
     delta = _delta(r, M, a)
 
-    if sigma <= 0.0 or not np.isfinite(sigma):
+    if not np.isfinite(sigma) or sigma <= 0.0:
         raise GeodesicError(
             "Sigma invalide lors de la construction du rayon."
         )
 
-    if delta <= 0.0 or not np.isfinite(delta):
+    if not np.isfinite(delta) or delta <= 0.0:
         raise GeodesicError(
             "Delta invalide lors de la construction du rayon."
         )
 
     P = E * (r * r + a * a) - a * Lz
 
-    # Composantes contravariantes k^mu de la géodésique nulle
-    # équatoriale.
+    radial_potential = (
+        P * P
+        - delta * (
+            (Lz - a * E) ** 2 + Q
+        )
+    )
+
+    radial_scale = max(
+        1.0,
+        abs(P * P),
+        abs(delta * ((Lz - a * E) ** 2 + Q)),
+    )
+
+    radial_tolerance = 1e-12 * radial_scale
+
+    if radial_potential < -radial_tolerance:
+        raise GeodesicError(
+            "Le potentiel radial est négatif au point initial : "
+            f"R(r)={radial_potential:.8e}."
+        )
+
+    radial_potential = max(
+        radial_potential,
+        0.0,
+    )
+
     kt = (
         (r * r + a * a) * P / delta
         + a * (Lz - a * E)
@@ -308,37 +455,11 @@ def make_ray_from_impact_parameter(
 
     kphi = (
         a * P / delta
-        + (Lz - a * E) / (np.sin(theta) ** 2)
+        + (Lz - a * E)
     ) / sigma
 
     ktheta = 0.0
 
-    radial_potential = (
-        P * P
-        - delta * (
-            (Lz - a * E) ** 2
-            + Q
-        )
-    )
-
-    # Une valeur légèrement négative peut résulter de l'arrondi
-    # près d'un point tournant ; une valeur franchement négative
-    # signifie que l'état demandé n'est pas autorisé.
-    scale = max(
-        1.0,
-        abs(P * P),
-        abs(delta * ((Lz - a * E) ** 2 + Q)),
-    )
-
-    if radial_potential < -1e-12 * scale:
-        raise GeodesicError(
-            "Le potentiel radial est négatif au point initial : "
-            "aucune direction radiale réelle n'est disponible."
-        )
-
-    radial_potential = max(radial_potential, 0.0)
-
-    # Direction entrante : dr/dlambda < 0.
     kr = -np.sqrt(radial_potential) / sigma
 
     wave_vector = np.array(
@@ -363,22 +484,30 @@ def make_ray_from_impact_parameter(
 
     if not np.all(np.isfinite(wave_vector)):
         raise GeodesicError(
-            "Le vecteur d'onde initial contient des valeurs non finies."
+            "Le vecteur tangent initial contient des valeurs non finies."
         )
 
-    # Contrôle de nullité local.
-    g = np.asarray(metric(r, theta, params), dtype=float)
-    null_value = float(wave_vector @ g @ wave_vector)
-
-    null_scale = max(
-        1.0,
-        float(np.max(np.abs(g))) * float(np.max(np.abs(wave_vector))) ** 2,
+    g = _metric_matrix(
+        r,
+        theta,
+        params,
     )
 
-    if abs(null_value) > 1e-9 * null_scale:
+    residual = _null_residual(
+        g,
+        wave_vector,
+    )
+
+    tolerance = (
+        1e-9
+        * _null_tolerance_scale(g, wave_vector)
+    )
+
+    if abs(residual) > tolerance:
         raise GeodesicError(
-            "Le vecteur d'onde initial n'est pas numériquement nul : "
-            f"g(k,k)={null_value:.6e}."
+            "Le vecteur tangent initial n'est pas nul : "
+            f"g(k,k)={residual:.8e}, "
+            f"tolérance={tolerance:.8e}."
         )
 
     return NullRay(
@@ -392,15 +521,16 @@ def _null_geodesic_rhs(
     state: FloatArray,
 ) -> FloatArray:
     """
-    Calcule dy/dlambda pour l'état
+    Membre droit du système géodésique du premier ordre.
 
-        y = (x^mu, k^mu).
+    État :
 
-    Toute erreur géométrique est propagée sous forme de
-    ``GeodesicError``. Elle ne doit jamais être remplacée
-    par des zéros.
+        y = (t, r, theta, phi, kt, kr, ktheta, kphi)
     """
-    state = np.asarray(state, dtype=float)
+    state = np.asarray(
+        state,
+        dtype=float,
+    )
 
     if state.shape != (8,):
         raise GeodesicError(
@@ -420,31 +550,50 @@ def _null_geodesic_rhs(
 
     if r <= 0.0:
         raise GeodesicError(
-            f"r={r:.16g} est hors du domaine r>0."
+            f"Coordonnée radiale invalide : r={r:.16g}."
         )
 
     if not (0.0 < theta < np.pi):
         raise GeodesicError(
-            f"theta={theta:.16g} est hors du domaine "
-            "0 < theta < pi utilisé par ce propagateur."
+            f"Coordonnée polaire invalide : theta={theta:.16g}."
         )
 
     try:
-        Gamma = numerical_christoffel(
-            r=r,
-            theta=theta,
-            params=params,
-            eps=5e-7,
+        Gamma = np.asarray(
+            numerical_christoffel(
+                r=r,
+                theta=theta,
+                params=params,
+                eps=5e-7,
+            ),
+            dtype=float,
         )
     except ChristoffelError as exc:
         raise GeodesicError(
             "Échec du calcul des symboles de Christoffel "
-            f"à r={r:.16g}, theta={theta:.16g} : {exc}"
+            f"à r={r:.12g}, theta={theta:.12g} : {exc}"
         ) from exc
+    except Exception as exc:
+        raise GeodesicError(
+            f"Erreur inattendue dans le calcul géométrique : {exc}"
+        ) from exc
+
+    if Gamma.shape != (4, 4, 4):
+        raise GeodesicError(
+            "Les symboles de Christoffel doivent avoir "
+            f"la forme (4,4,4), reçu {Gamma.shape}."
+        )
+
+    if not np.all(np.isfinite(Gamma)):
+        raise GeodesicError(
+            "Les symboles de Christoffel contiennent "
+            "des valeurs non finies."
+        )
 
     dk = -np.einsum(
         "mab,a,b->m",
         Gamma,
+        k,
         k,
         optimize=True,
     )
@@ -481,25 +630,27 @@ def integrate_null_geodesic(
     Returns
     -------
     lambdas :
-        Paramètre affine.
+        Tableau du paramètre affine.
+
     trajectory :
-        Tableau de forme ``(n, 8)`` contenant
+        Tableau de forme (n,8) contenant :
 
-            (t, r, theta, phi, kt, kr, ktheta, kphi).
+        (t, r, theta, phi, kt, kr, ktheta, kphi).
 
-    Raises
-    ------
-    GeodesicError
-        En cas d'échec de construction ou d'intégration.
+    Notes
+    -----
+    Si stop_at_horizon vaut True, l'intégration s'arrête
+    lorsque le rayon atteint l'horizon extérieur.
+
+    Une trajectoire arrêtée à l'horizon peut être retournée
+    comme intégration réussie, mais ne constitue pas une
+    trajectoire de diffusion complète.
     """
-    if not isinstance(params, KerrParameters):
-        raise GeodesicError(
-            "params doit être KerrParameters."
-        )
+    _validate_kerr_parameters(params)
 
     if not isinstance(initial_ray, NullRay):
         raise GeodesicError(
-            "initial_ray doit être NullRay."
+            "initial_ray doit être une instance de NullRay."
         )
 
     lambda_max = _validate_positive_finite(
@@ -522,6 +673,16 @@ def integrate_null_geodesic(
         "atol",
     )
 
+    if rtol >= 1.0:
+        raise GeodesicError(
+            "rtol doit être inférieur à 1."
+        )
+
+    if atol >= 1.0:
+        raise GeodesicError(
+            "atol doit être inférieur à 1."
+        )
+
     y0 = np.concatenate(
         (
             initial_ray.position,
@@ -529,7 +690,15 @@ def integrate_null_geodesic(
         )
     )
 
-    r_plus = float(outer_horizon_radius(params))
+    r_plus = float(
+        outer_horizon_radius(params)
+    )
+
+    if initial_ray.position[1] <= r_plus:
+        raise GeodesicError(
+            "Le rayon initial doit se trouver à l'extérieur "
+            "de l'horizon."
+        )
 
     def event_horizon(
         lam: float,
@@ -540,33 +709,44 @@ def integrate_null_geodesic(
     event_horizon.terminal = True
     event_horizon.direction = -1
 
-    # L'intégration est volontairement arrêtée en cas d'échec
-    # du RHS. solve_ivp peut propager l'exception de la fonction
-    # utilisateur ; nous la convertissons ici en GeodesicError
-    # pour garder une interface homogène.
+    events = (
+        event_horizon
+        if stop_at_horizon
+        else None
+    )
+
+    lambda_start = float(
+        initial_ray.affine_param
+    )
+
+    lambda_end = lambda_start + lambda_max
+
+    if not np.isfinite(lambda_end):
+        raise GeodesicError(
+            "La borne finale du paramètre affine n'est pas finie."
+        )
+
     try:
         sol = solve_ivp(
-            lambda lam, y: _null_geodesic_rhs(
+            fun=lambda lam, y: _null_geodesic_rhs(
                 params,
                 y,
             ),
-            (
-                float(initial_ray.affine_param),
-                float(initial_ray.affine_param + lambda_max),
+            t_span=(
+                lambda_start,
+                lambda_end,
             ),
-            y0,
+            y0=y0,
             method="DOP853",
             rtol=rtol,
             atol=atol,
             max_step=max_step,
-            events=(
-                event_horizon
-                if stop_at_horizon
-                else None
-            ),
+            events=events,
         )
+
     except GeodesicError:
         raise
+
     except Exception as exc:
         raise GeodesicError(
             f"Échec de l'intégration de la géodésique : {exc}"
@@ -577,12 +757,26 @@ def integrate_null_geodesic(
             "L'intégration n'a produit aucun état."
         )
 
-    if not np.all(np.isfinite(sol.t)):
+    lambdas = np.asarray(
+        sol.t,
+        dtype=float,
+    )
+
+    trajectory = np.asarray(
+        sol.y.T,
+        dtype=float,
+    )
+
+    if trajectory.shape != (lambdas.size, 8):
+        raise GeodesicError(
+            "Dimensions incohérentes entre le paramètre affine "
+            "et la trajectoire."
+        )
+
+    if not np.all(np.isfinite(lambdas)):
         raise GeodesicError(
             "Le paramètre affine contient des valeurs non finies."
         )
-
-    trajectory = sol.y.T
 
     if not np.all(np.isfinite(trajectory)):
         raise GeodesicError(
@@ -591,13 +785,12 @@ def integrate_null_geodesic(
 
     if not sol.success:
         raise GeodesicError(
-            "L'intégration a échoué : "
-            f"{sol.message}"
+            f"L'intégration a échoué : {sol.message}"
         )
 
     return (
-        np.asarray(sol.t, dtype=float),
-        np.asarray(trajectory, dtype=float),
+        lambdas,
+        trajectory,
     )
 
 
@@ -606,27 +799,24 @@ def weak_field_deflection(
     b: float,
 ) -> float:
     """
-    Référence faible champ pour Schwarzschild.
+    Approximation faible champ de Schwarzschild :
 
-    Approximation :
+        delta = 4M/b + (15 pi / 4)(M/b)^2
 
-        δ = 4M/b + (15π/4)(M/b)^2
+    Cette fonction fournit une référence analytique
+    indépendante du résultat numérique.
 
-    Cette fonction est une référence analytique.
-    Elle ne modifie jamais directement un résultat numérique.
+    Elle ne constitue pas une formule générale pour Kerr.
     """
-    M = float(M)
-    b = float(b)
+    M = _validate_positive_finite(
+        M,
+        "M",
+    )
 
-    if not np.isfinite(M) or M <= 0.0:
-        raise GeodesicError(
-            "M doit être fini et strictement positif."
-        )
-
-    if not np.isfinite(b) or b <= 0.0:
-        raise GeodesicError(
-            "b doit être fini et strictement positif."
-        )
+    b = _validate_positive_finite(
+        b,
+        "b",
+    )
 
     u = M / b
 
@@ -639,8 +829,10 @@ def weak_field_deflection(
 def _is_outgoing_at_end(
     trajectory: FloatArray,
 ) -> bool:
-    """Vérifie que le dernier vecteur radial est sortant."""
-    if trajectory.shape[0] == 0:
+    if trajectory.ndim != 2:
+        return False
+
+    if trajectory.shape[0] == 0 or trajectory.shape[1] != 8:
         return False
 
     return bool(
@@ -655,21 +847,39 @@ def _reached_asymptotic_region(
     fraction: float = 0.8,
 ) -> bool:
     """
-    Vérifie que le rayon a suffisamment retrouvé la région
-    extérieure après son passage proche du trou noir.
+    Critère minimal de retour dans la région extérieure.
 
-    Ce critère est volontairement explicite : terminer une
-    intégration à lambda_max ne signifie pas automatiquement
-    que le rayon est revenu dans la région asymptotique.
+    Ce critère est nécessaire mais ne constitue pas à lui seul
+    une preuve de convergence asymptotique.
     """
-    if trajectory.shape[0] == 0:
+    if trajectory.ndim != 2:
         return False
 
-    r_end = float(trajectory[-1, 1])
+    if trajectory.shape[0] == 0 or trajectory.shape[1] != 8:
+        return False
 
-    return (
+    r_start = _validate_positive_finite(
+        r_start,
+        "r_start",
+    )
+
+    fraction = _validate_positive_finite(
+        fraction,
+        "fraction",
+    )
+
+    if fraction > 1.0:
+        raise GeodesicError(
+            "fraction doit être inférieure ou égale à 1."
+        )
+
+    r_end = float(
+        trajectory[-1, 1]
+    )
+
+    return bool(
         np.isfinite(r_end)
-        and r_end >= fraction * float(r_start)
+        and r_end >= fraction * r_start
         and trajectory[-1, 5] > 0.0
     )
 
@@ -683,36 +893,27 @@ def compute_deflection(
     use_higher_order_correction: bool = False,
 ) -> float:
     """
-    Calcule numériquement l'angle de déflexion.
+    Calcule numériquement la déflexion d'un rayon équatorial.
 
-    Pour le rayon entrant puis sortant :
+    Convention de mesure :
 
         delta = Delta(phi) - pi
 
-    où Delta(phi) est la variation azimutale totale.
+    où Delta(phi) est la variation azimutale totale du rayon
+    entre les régions initiale et finale.
 
-    Important
-    ---------
-    Le résultat numérique n'est jamais remplacé ou mélangé avec
-    une formule analytique.
+    Le résultat retourné est exclusivement numérique.
 
-    ``use_higher_order_correction`` est conservé uniquement pour
-    compatibilité d'interface. Lorsqu'il vaut True, la correction
-    analytique n'est pas injectée dans la valeur retournée : la
-    référence analytique doit être obtenue séparément avec
-    ``weak_field_deflection``.
+    use_higher_order_correction est conservé pour compatibilité
+    d'interface. Il n'injecte aucune correction analytique dans
+    le résultat numérique.
     """
-    if not isinstance(params, KerrParameters):
-        raise GeodesicError(
-            "params doit être KerrParameters."
-        )
+    _validate_kerr_parameters(params)
 
-    b = float(impact_parameter)
-
-    if not np.isfinite(b) or b <= 0.0:
-        raise GeodesicError(
-            "impact_parameter doit être fini et strictement positif."
-        )
+    b = _validate_finite(
+        impact_parameter,
+        "impact_parameter",
+    )
 
     r_start = _validate_positive_finite(
         r_start,
@@ -723,6 +924,11 @@ def compute_deflection(
         lambda_max,
         "lambda_max",
     )
+
+    if not isinstance(use_higher_order_correction, bool):
+        raise GeodesicError(
+            "use_higher_order_correction doit être booléen."
+        )
 
     ray = make_ray_from_impact_parameter(
         params,
@@ -755,30 +961,20 @@ def compute_deflection(
         r_start,
     ):
         raise GeodesicError(
-            "Le rayon n'a pas retrouvé une région suffisamment "
-            "asymptotique avant la fin de l'intégration."
+            "Le rayon n'a pas retrouvé une région extérieure "
+            "suffisamment éloignée."
         )
 
-    phi_initial = float(trajectory[0, 3])
-    phi_final = float(trajectory[-1, 3])
+    delta_phi = float(
+        trajectory[-1, 3] - trajectory[0, 3]
+    )
 
-    delta_phi = phi_final - phi_initial
-
-    # Pour le rayon entrant puis sortant dans la convention
-    # utilisée par ce module, l'angle géométrique total tend
-    # vers pi + delta au faible champ.
     deflection = delta_phi - np.pi
 
     if not np.isfinite(deflection):
         raise GeodesicError(
-            "Déflexion non finie."
+            "La déflexion calculée n'est pas finie."
         )
-
-    # La référence analytique reste indépendante.
-    if use_higher_order_correction:
-        # Aucun mélange numérique/analytique n'est effectué ici.
-        # Le paramètre est conservé pour compatibilité.
-        pass
 
     return float(deflection)
 
@@ -788,25 +984,42 @@ def compare_with_weak_field(
     impact_parameter: float,
 ) -> tuple[float, float, float]:
     """
-    Compare une déflexion numérique à la référence faible champ.
+    Compare le résultat numérique à la référence faible champ.
+
+    Cette comparaison est réservée à Schwarzschild.
 
     Returns
     -------
     numerical :
-        Déflexion issue du propagateur.
+        Déflexion numérique.
+
     reference :
         Approximation analytique faible champ.
-    absolute_error :
-        ``numerical - reference``.
+
+    difference :
+        numerical - reference.
     """
+    _validate_kerr_parameters(params)
+
+    if float(params.a) != 0.0:
+        raise GeodesicError(
+            "La comparaison faible champ implémentée ici "
+            "est réservée au cas Schwarzschild (a=0)."
+        )
+
+    b = _validate_positive_finite(
+        impact_parameter,
+        "impact_parameter",
+    )
+
     numerical = compute_deflection(
         params,
-        impact_parameter,
+        b,
     )
 
     reference = weak_field_deflection(
         params.M,
-        impact_parameter,
+        b,
     )
 
     return (
@@ -818,7 +1031,16 @@ def compare_with_weak_field(
 
 def _self_test() -> None:
     """
-    Tests minimaux du module.
+    Tests internes minimaux.
+
+    Ces tests vérifient :
+        - la construction du rayon ;
+        - la nullité initiale ;
+        - les dimensions de la trajectoire ;
+        - la finitude des résultats ;
+        - la conservation approximative de E et Lz.
+
+    Ils ne remplacent pas les tests pytest du dépôt.
     """
     params = KerrParameters(
         M=1.0,
@@ -833,31 +1055,27 @@ def _self_test() -> None:
 
     assert ray.position.shape == (4,)
     assert ray.wave_vector.shape == (4,)
-
-    # Le rayon est initialement entrant.
     assert ray.wave_vector[1] < 0.0
 
-    # Contrôle explicite de nullité initiale.
-    g0 = np.asarray(
-        metric(
-            ray.position[1],
-            ray.position[2],
-            params,
-        ),
-        dtype=float,
+    g0 = _metric_matrix(
+        ray.position[1],
+        ray.position[2],
+        params,
     )
 
-    null_initial = float(
-        ray.wave_vector @ g0 @ ray.wave_vector
+    null_initial = _null_residual(
+        g0,
+        ray.wave_vector,
     )
 
-    assert np.isclose(
-        null_initial,
-        0.0,
-        rtol=0.0,
-        atol=1e-8,
+    assert abs(null_initial) <= (
+        1e-8
+        * _null_tolerance_scale(
+            g0,
+            ray.wave_vector,
+        )
     ), (
-        f"g(k,k) initial = {null_initial:.6e}"
+        f"Nullité initiale non respectée : {null_initial:.8e}"
     )
 
     lambdas, trajectory = integrate_null_geodesic(
@@ -875,20 +1093,63 @@ def _self_test() -> None:
     assert trajectory.shape[0] == lambdas.size
     assert np.all(np.isfinite(trajectory))
 
-    # Le rayon doit avoir quitté la phase initiale entrante
-    # avant la fin pour ce cas de faible champ.
-    assert trajectory[-1, 5] > 0.0
+    # Pour Kerr stationnaire et axisymétrique :
+    # E = -p_t et Lz = p_phi sont conservés.
+    # Ici les coordonnées t et phi sont cycliques.
+    #
+    # Ces quantités sont évaluées à partir de g_mu_nu k^nu.
+
+    energies = []
+    angular_momenta = []
+
+    for state in trajectory:
+        r = float(state[1])
+        theta = float(state[2])
+        k = state[4:]
+
+        g = _metric_matrix(
+            r,
+            theta,
+            params,
+        )
+
+        p = g @ k
+
+        energies.append(-float(p[0]))
+        angular_momenta.append(float(p[3]))
+
+    energies = np.asarray(
+        energies,
+        dtype=float,
+    )
+
+    angular_momenta = np.asarray(
+        angular_momenta,
+        dtype=float,
+    )
+
+    assert np.all(np.isfinite(energies))
+    assert np.all(np.isfinite(angular_momenta))
+
+    assert np.allclose(
+        energies,
+        energies[0],
+        rtol=1e-5,
+        atol=1e-7,
+    ), "La conservation de l'énergie n'est pas suffisamment respectée."
+
+    assert np.allclose(
+        angular_momenta,
+        angular_momenta[0],
+        rtol=1e-5,
+        atol=1e-7,
+    ), "La conservation de Lz n'est pas suffisamment respectée."
 
     d20 = compute_deflection(
         params,
         20.0,
         r_start=200.0,
         lambda_max=1000.0,
-    )
-
-    print(
-        f"  Schwarzschild, b=20 : "
-        f"delta_numérique = {d20:.8f} rad"
     )
 
     assert np.isfinite(d20)
@@ -900,16 +1161,23 @@ def _self_test() -> None:
     )
 
     print(
-        f"  référence faible champ : "
-        f"delta = {reference:.8f} rad"
+        f"Schwarzschild b=20 : "
+        f"delta numérique = {d20:.10f} rad"
     )
 
-    # La comparaison est informative à ce stade.
-    # On ne force pas encore une tolérance de validation forte :
-    # la précision dépend notamment de r_start, lambda_max,
-    # max_step et de la discrétisation des Christoffel.
+    print(
+        f"Référence faible champ = "
+        f"{reference:.10f} rad"
+    )
 
-    print("null_geodesics.py : self-test OK")
+    print(
+        f"Écart numérique = "
+        f"{d20 - reference:+.8e} rad"
+    )
+
+    print(
+        "null_geodesics.py : self-test terminé."
+    )
 
 
 if __name__ == "__main__":
