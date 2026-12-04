@@ -704,6 +704,7 @@ def integrate_null_geodesic(
         lam: float,
         y: FloatArray,
     ) -> float:
+        del lam
         return float(y[1] - r_plus)
 
     event_horizon.terminal = True
@@ -902,6 +903,12 @@ def compute_deflection(
     où Delta(phi) est la variation azimutale totale du rayon
     entre les régions initiale et finale.
 
+    Le paramètre d'impact doit être strictement positif.
+
+    Les rayons de paramètre d'impact négatif peuvent être
+    construits et intégrés, mais leur déflexion exige une
+    convention angulaire signée distincte.
+
     Le résultat retourné est exclusivement numérique.
 
     use_higher_order_correction est conservé pour compatibilité
@@ -914,6 +921,14 @@ def compute_deflection(
         impact_parameter,
         "impact_parameter",
     )
+
+    if b <= 0.0:
+        raise GeodesicError(
+            "compute_deflection exige un paramètre d'impact "
+            "b strictement positif. Les rayons avec b négatif "
+            "peuvent être intégrés, mais leur déflexion nécessite "
+            "une convention angulaire signée distincte."
+        )
 
     r_start = _validate_positive_finite(
         r_start,
@@ -1095,7 +1110,6 @@ def _self_test() -> None:
 
     # Pour Kerr stationnaire et axisymétrique :
     # E = -p_t et Lz = p_phi sont conservés.
-    # Ici les coordonnées t et phi sont cycliques.
     #
     # Ces quantités sont évaluées à partir de g_mu_nu k^nu.
 
