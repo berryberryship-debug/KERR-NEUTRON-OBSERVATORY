@@ -47,6 +47,7 @@ class DensityMatrixError(ValueError):
 
 
 def _validate_tolerance(tolerance: float) -> float:
+    """Valide une tolérance numérique réelle, finie et strictement positive."""
     if isinstance(tolerance, (bool, np.bool_)) or not isinstance(
         tolerance, Real
     ):
@@ -54,7 +55,12 @@ def _validate_tolerance(tolerance: float) -> float:
             "La tolérance doit être un réel."
         )
 
-    value = float(tolerance)
+    try:
+        value = float(tolerance)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise DensityMatrixError(
+            "La tolérance doit être convertible en réel."
+        ) from exc
 
     if not np.isfinite(value) or value <= 0.0:
         raise DensityMatrixError(
@@ -65,12 +71,18 @@ def _validate_tolerance(tolerance: float) -> float:
 
 
 def _validate_real_scalar(value: object, name: str) -> float:
+    """Valide un scalaire réel fini, sans accepter les booléens."""
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise DensityMatrixError(
             f"{name} doit être un nombre réel."
         )
 
-    result = float(value)
+    try:
+        result = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise DensityMatrixError(
+            f"{name} ne peut pas être converti en réel fini."
+        ) from exc
 
     if not np.isfinite(result):
         raise DensityMatrixError(
@@ -81,6 +93,7 @@ def _validate_real_scalar(value: object, name: str) -> float:
 
 
 def _as_complex_matrix(matrix: NDArray) -> ComplexMatrix:
+    """Convertit une entrée en matrice complexe finie et indépendante."""
     try:
         result = np.asarray(matrix, dtype=np.complex128)
     except (TypeError, ValueError, OverflowError) as exc:
@@ -111,6 +124,7 @@ def _as_complex_matrix(matrix: NDArray) -> ComplexMatrix:
 
 
 def _as_complex_vector(vector: NDArray) -> ComplexVector:
+    """Convertit une entrée en vecteur complexe fini et indépendant."""
     try:
         result = np.asarray(vector, dtype=np.complex128)
     except (TypeError, ValueError, OverflowError) as exc:
@@ -171,7 +185,9 @@ def validate_density_matrix(
         Tr(rho) = 1
         rho >= 0, à la tolérance numérique près.
 
+    Les comparaisons utilisent une tolérance absolue.
     La matrice retournée est une copie hermitisée.
+
     Les petites valeurs propres négatives compatibles avec
     la tolérance ne sont pas projetées artificiellement à zéro.
     """
@@ -187,7 +203,7 @@ def validate_density_matrix(
         rho,
         rho.conj().T,
         atol=tolerance,
-        rtol=tolerance,
+        rtol=0.0,
     ):
         raise DensityMatrixError(
             "La matrice doit être hermitienne."
@@ -201,7 +217,7 @@ def validate_density_matrix(
         trace,
         1.0,
         atol=tolerance,
-        rtol=tolerance,
+        rtol=0.0,
     ):
         raise DensityMatrixError(
             "La trace doit être égale à 1."
@@ -275,7 +291,7 @@ def density_matrix_from_state(
         norm,
         1.0,
         atol=tolerance,
-        rtol=tolerance,
+        rtol=0.0,
     ):
         raise DensityMatrixError(
             "Le vecteur doit être normalisé."
@@ -360,7 +376,7 @@ def mixture_of_states(
         np.sum(weights),
         1.0,
         atol=tolerance,
-        rtol=tolerance,
+        rtol=0.0,
     ):
         raise DensityMatrixError(
             "La somme des probabilités doit être égale à 1."
@@ -390,7 +406,7 @@ def mixture_of_states(
             norm,
             1.0,
             atol=tolerance,
-            rtol=tolerance,
+            rtol=0.0,
         ):
             raise DensityMatrixError(
                 "Tous les vecteurs doivent être normalisés."
@@ -416,7 +432,10 @@ def eigenvalues(
 
     Les petites valeurs négatives compatibles avec la tolérance
     sont ramenées à zéro dans le résultat retourné.
+    La matrice originale n'est pas modifiée.
     """
+    tolerance = _validate_tolerance(tolerance)
+
     rho = validate_density_matrix(
         density_matrix,
         tolerance,
@@ -497,7 +516,7 @@ def von_neumann_entropy(
         "La base logarithmique",
     )
 
-    if base <= 0.0 or np.isclose(base, 1.0):
+    if base <= 0.0 or base == 1.0:
         raise DensityMatrixError(
             "La base logarithmique doit être positive "
             "et différente de 1."
@@ -575,7 +594,11 @@ def hilbert_schmidt_distance(
     rho_b: NDArray,
     tolerance: float = 1e-10,
 ) -> float:
-    """Distance de Hilbert-Schmidt."""
+    """
+    Distance de Hilbert-Schmidt :
+
+        D_HS(rho, sigma) = ||rho - sigma||_F
+    """
     tolerance = _validate_tolerance(tolerance)
 
     a = validate_density_matrix(
@@ -740,6 +763,7 @@ def run_self_tests() -> None:
         mixture,
         rho_mixed,
         atol=tolerance,
+        rtol=0.0,
     )
 
     # Probabilité nulle.
@@ -752,6 +776,7 @@ def run_self_tests() -> None:
         mixture_with_zero_weight,
         rho_zero,
         atol=tolerance,
+        rtol=0.0,
     )
 
     # Entropie linéaire.
@@ -919,6 +944,30 @@ def run_self_tests() -> None:
     else:
         raise AssertionError(
             "Des dimensions incompatibles auraient dû être rejetées."
+        )
+
+    # Une base logarithmique strictement positive et proche de 1
+    # reste mathématiquement valide.
+    near_one_base = 1.000001
+
+    assert np.isfinite(
+        von_neumann_entropy(
+            rho_mixed,
+            logarithm_base=near_one_base,
+        )
+    )
+
+    # Rejet de la base logarithmique égale à 1.
+    try:
+        von_neumann_entropy(
+            rho_mixed,
+            logarithm_base=1.0,
+        )
+    except DensityMatrixError:
+        pass
+    else:
+        raise AssertionError(
+            "Une base logarithmique égale à 1 aurait dû être rejetée."
         )
 
 
