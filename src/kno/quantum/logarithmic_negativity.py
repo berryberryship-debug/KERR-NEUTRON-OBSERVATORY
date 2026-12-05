@@ -24,8 +24,8 @@ Interprétation :
 - une valeur positive certifie l'intrication.
 
 Pour les systèmes de dimension 2 x 2 et 2 x 3,
-la positivité de la transposition partielle est également
-une condition nécessaire et suffisante de séparabilité.
+la positivité de la transposition partielle est une condition
+nécessaire et suffisante de séparabilité.
 
 Pour les dimensions supérieures, une transposition partielle
 positive ne garantit pas la séparabilité.
@@ -45,6 +45,8 @@ Ce module ne calcule pas :
 
 from __future__ import annotations
 
+from numbers import Real
+
 import numpy as np
 from numpy.typing import NDArray
 
@@ -57,11 +59,20 @@ class LogarithmicNegativityError(ValueError):
 
 
 def _validate_tolerance(tolerance: float) -> float:
+    """Valide une tolérance réelle, finie et strictement positive."""
+    if isinstance(tolerance, (bool, np.bool_)) or not isinstance(
+        tolerance,
+        Real,
+    ):
+        raise LogarithmicNegativityError(
+            "La tolérance doit être un nombre réel positif."
+        )
+
     try:
         value = float(tolerance)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise LogarithmicNegativityError(
-            "La tolérance doit être numérique."
+            "La tolérance doit être convertible en nombre réel."
         ) from exc
 
     if not np.isfinite(value) or value <= 0.0:
@@ -75,10 +86,8 @@ def _validate_tolerance(tolerance: float) -> float:
 def _validate_dimensions(
     dimensions: tuple[int, int],
 ) -> tuple[int, int]:
-    if (
-        not isinstance(dimensions, tuple)
-        or len(dimensions) != 2
-    ):
+    """Valide les dimensions du produit tensoriel A ⊗ B."""
+    if not isinstance(dimensions, tuple) or len(dimensions) != 2:
         raise LogarithmicNegativityError(
             "dimensions doit être un tuple (dimension_A, dimension_B)."
         )
@@ -87,7 +96,7 @@ def _validate_dimensions(
 
     for dimension in (dim_a, dim_b):
         if (
-            isinstance(dimension, bool)
+            isinstance(dimension, (bool, np.bool_))
             or not isinstance(dimension, (int, np.integer))
             or dimension < 1
         ):
@@ -98,20 +107,28 @@ def _validate_dimensions(
     return int(dim_a), int(dim_b)
 
 
-def _as_matrix(matrix: NDArray) -> ComplexMatrix:
+def _as_numeric_matrix(matrix: NDArray) -> ComplexMatrix:
+    """
+    Convertit une entrée en matrice complexe finie.
+
+    Les matrices rectangulaires sont autorisées ici.
+    """
     try:
-        result = np.asarray(matrix, dtype=np.complex128)
-    except (TypeError, ValueError) as exc:
+        result = np.asarray(
+            matrix,
+            dtype=np.complex128,
+        )
+    except (TypeError, ValueError, OverflowError) as exc:
         raise LogarithmicNegativityError(
             "La matrice doit contenir des valeurs numériques."
         ) from exc
 
-    if result.ndim != 2 or result.shape[0] != result.shape[1]:
+    if result.ndim != 2:
         raise LogarithmicNegativityError(
-            "La matrice doit être carrée."
+            "L'entrée doit être une matrice bidimensionnelle."
         )
 
-    if result.shape[0] == 0:
+    if result.shape[0] == 0 or result.shape[1] == 0:
         raise LogarithmicNegativityError(
             "La matrice ne peut pas être vide."
         )
@@ -128,44 +145,79 @@ def _as_matrix(matrix: NDArray) -> ComplexMatrix:
     )
 
 
+def _as_matrix(matrix: NDArray) -> ComplexMatrix:
+    """Convertit une entrée en matrice carrée complexe finie."""
+    result = _as_numeric_matrix(matrix)
+
+    if result.shape[0] != result.shape[1]:
+        raise LogarithmicNegativityError(
+            "La matrice doit être carrée."
+        )
+
+    return result
+
+
 def validate_density_matrix(
     density_matrix: NDArray,
     tolerance: float = 1e-10,
 ) -> ComplexMatrix:
-    """Valide une matrice de densité normalisée et positive."""
+    """
+    Valide une matrice de densité normalisée et positive.
+
+    Les comparaisons utilisent une tolérance absolue.
+    Les petites valeurs propres négatives comprises dans la
+    tolérance sont acceptées comme erreurs d'arrondi.
+    """
     tolerance = _validate_tolerance(tolerance)
+
     rho = _as_matrix(density_matrix)
 
-    if not np.allclose(
-        rho,
-        rho.conj().T,
-        atol=tolerance,
-        rtol=tolerance,
-    ):
+    hermiticity_error = float(
+        np.linalg.norm(
+            rho - rho.conj().T,
+            ord="fro",
+        )
+    )
+
+    if not np.isfinite(hermiticity_error):
+        raise LogarithmicNegativityError(
+            "L'erreur d'hermiticité dépasse la plage numérique."
+        )
+
+    if hermiticity_error > tolerance:
         raise LogarithmicNegativityError(
             "La matrice de densité doit être hermitienne."
         )
 
     rho = 0.5 * (rho + rho.conj().T)
 
-    if not np.isclose(
-        np.trace(rho),
-        1.0,
-        atol=tolerance,
-        rtol=tolerance,
+    trace = np.trace(rho)
+
+    if (
+        abs(trace.imag) > tolerance
+        or abs(trace.real - 1.0) > tolerance
     ):
         raise LogarithmicNegativityError(
             "La trace doit être égale à 1."
         )
 
-    eigenvalues = np.linalg.eigvalsh(rho)
+    try:
+        eigenvalues = np.linalg.eigvalsh(rho)
+    except np.linalg.LinAlgError as exc:
+        raise LogarithmicNegativityError(
+            "La diagonalisation de la matrice de densité a échoué."
+        ) from exc
 
     if float(np.min(eigenvalues)) < -tolerance:
         raise LogarithmicNegativityError(
             "La matrice doit être positive semi-définie."
         )
 
-    return rho
+    return np.array(
+        rho,
+        dtype=np.complex128,
+        copy=True,
+    )
 
 
 def validate_bipartite_density_matrix(
@@ -204,30 +256,36 @@ def partial_transpose(
     """
     Effectue la transposition partielle d'un sous-système.
 
-    Pour A ⊗ B, les indices sont réorganisés comme suit :
+    Pour A ⊗ B, les indices sont organisés comme suit :
 
         rho[i_A, i_B, j_A, j_B]
 
+    Transposition partielle sur A :
+
+        rho_PT[i_A, i_B, j_A, j_B]
+        = rho[j_A, i_B, i_A, j_B]
+
     Transposition partielle sur B :
 
-        rho_PT[i_A, j_B, j_A, i_B]
+        rho_PT[i_A, i_B, j_A, j_B]
+        = rho[i_A, j_B, j_A, i_B]
 
-    La transposition partielle est une opération mathématique
-    de diagnostic. Elle n'est pas nécessairement un canal
-    quantique physiquement réalisable.
+    Cette opération est un diagnostic mathématique.
+    Elle n'est pas nécessairement un canal quantique
+    physiquement réalisable.
     """
-    rho = validate_bipartite_density_matrix(
-        density_matrix,
-        dimensions,
-        tolerance,
-    )
-
-    dim_a, dim_b = _validate_dimensions(dimensions)
-
     if subsystem not in ("A", "B"):
         raise LogarithmicNegativityError(
             "subsystem doit être 'A' ou 'B'."
         )
+
+    dim_a, dim_b = _validate_dimensions(dimensions)
+
+    rho = validate_bipartite_density_matrix(
+        density_matrix,
+        (dim_a, dim_b),
+        tolerance,
+    )
 
     tensor = rho.reshape(
         dim_a,
@@ -237,9 +295,19 @@ def partial_transpose(
     )
 
     if subsystem == "A":
-        transposed = tensor.transpose(2, 1, 0, 3)
+        transposed = tensor.transpose(
+            2,
+            1,
+            0,
+            3,
+        )
     else:
-        transposed = tensor.transpose(0, 3, 2, 1)
+        transposed = tensor.transpose(
+            0,
+            3,
+            2,
+            1,
+        )
 
     result = transposed.reshape(
         dim_a * dim_b,
@@ -256,15 +324,33 @@ def partial_transpose(
 def trace_norm(
     matrix: NDArray,
 ) -> float:
-    """Calcule la norme de trace par somme des valeurs singulières."""
-    value = _as_matrix(matrix)
+    """
+    Calcule la norme de trace par somme des valeurs singulières.
 
-    singular_values = np.linalg.svd(
-        value,
-        compute_uv=False,
+    Accepte les matrices carrées et rectangulaires.
+    """
+    value = _as_numeric_matrix(matrix)
+
+    try:
+        singular_values = np.linalg.svd(
+            value,
+            compute_uv=False,
+        )
+    except np.linalg.LinAlgError as exc:
+        raise LogarithmicNegativityError(
+            "Le calcul des valeurs singulières a échoué."
+        ) from exc
+
+    result = float(
+        np.sum(singular_values)
     )
 
-    return float(np.sum(singular_values))
+    if not np.isfinite(result):
+        raise LogarithmicNegativityError(
+            "La norme de trace dépasse la plage numérique."
+        )
+
+    return result
 
 
 def negativity(
@@ -281,6 +367,8 @@ def negativity(
     Les petites valeurs négatives dues aux erreurs numériques
     sont ramenées à zéro.
     """
+    tolerance = _validate_tolerance(tolerance)
+
     rho_pt = partial_transpose(
         density_matrix,
         dimensions,
@@ -298,7 +386,41 @@ def negativity(
             "avec une matrice de densité normalisée."
         )
 
-    return float(max(0.0, result))
+    return float(
+        max(0.0, result)
+    )
+
+
+def _validate_logarithm_base(
+    logarithm_base: float,
+) -> float:
+    """Valide une base logarithmique strictement positive et différente de 1."""
+    if isinstance(logarithm_base, (bool, np.bool_)) or not isinstance(
+        logarithm_base,
+        Real,
+    ):
+        raise LogarithmicNegativityError(
+            "La base logarithmique doit être un nombre réel."
+        )
+
+    try:
+        base = float(logarithm_base)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise LogarithmicNegativityError(
+            "La base logarithmique doit être numérique."
+        ) from exc
+
+    if (
+        not np.isfinite(base)
+        or base <= 0.0
+        or base == 1.0
+    ):
+        raise LogarithmicNegativityError(
+            "La base logarithmique doit être positive "
+            "et différente de 1."
+        )
+
+    return base
 
 
 def logarithmic_negativity(
@@ -315,17 +437,9 @@ def logarithmic_negativity(
 
     Par défaut, b=2 et le résultat est exprimé en bits.
     """
-    base = float(logarithm_base)
-
-    if (
-        not np.isfinite(base)
-        or base <= 0.0
-        or np.isclose(base, 1.0)
-    ):
-        raise LogarithmicNegativityError(
-            "La base logarithmique doit être positive "
-            "et différente de 1."
-        )
+    base = _validate_logarithm_base(
+        logarithm_base
+    )
 
     rho_pt = partial_transpose(
         density_matrix,
@@ -341,7 +455,19 @@ def logarithmic_negativity(
             "La norme de trace doit être strictement positive."
         )
 
-    return float(np.log(norm) / np.log(base))
+    # log1p améliore la précision lorsque la base est proche de 1.
+    log_base = float(
+        np.log1p(base - 1.0)
+    )
+
+    if log_base == 0.0 or not np.isfinite(log_base):
+        raise LogarithmicNegativityError(
+            "La base logarithmique ne permet pas un calcul stable."
+        )
+
+    return float(
+        np.log(norm) / log_base
+    )
 
 
 def minimum_partial_transpose_eigenvalue(
@@ -356,6 +482,8 @@ def minimum_partial_transpose_eigenvalue(
     Une valeur strictement négative, au-delà de la tolérance,
     indique une transposition partielle non positive.
     """
+    tolerance = _validate_tolerance(tolerance)
+
     rho_pt = partial_transpose(
         density_matrix,
         dimensions,
@@ -363,11 +491,16 @@ def minimum_partial_transpose_eigenvalue(
         tolerance,
     )
 
-    if not np.allclose(
-        rho_pt,
-        rho_pt.conj().T,
-        atol=10.0 * tolerance,
-        rtol=10.0 * tolerance,
+    hermiticity_error = float(
+        np.linalg.norm(
+            rho_pt - rho_pt.conj().T,
+            ord="fro",
+        )
+    )
+
+    if (
+        not np.isfinite(hermiticity_error)
+        or hermiticity_error > 10.0 * tolerance
     ):
         raise LogarithmicNegativityError(
             "La transposition partielle devrait être hermitienne."
@@ -377,9 +510,18 @@ def minimum_partial_transpose_eigenvalue(
         rho_pt + rho_pt.conj().T
     )
 
-    values = np.linalg.eigvalsh(hermitian_pt)
+    try:
+        values = np.linalg.eigvalsh(
+            hermitian_pt
+        )
+    except np.linalg.LinAlgError as exc:
+        raise LogarithmicNegativityError(
+            "La diagonalisation de la transposition partielle a échoué."
+        ) from exc
 
-    return float(np.min(values))
+    return float(
+        np.min(values)
+    )
 
 
 def is_ppt(
@@ -394,6 +536,8 @@ def is_ppt(
 
     PPT signifie Positive Partial Transpose.
     """
+    tolerance = _validate_tolerance(tolerance)
+
     minimum = minimum_partial_transpose_eigenvalue(
         density_matrix,
         dimensions,
@@ -401,7 +545,9 @@ def is_ppt(
         tolerance,
     )
 
-    return minimum >= -_validate_tolerance(tolerance)
+    return bool(
+        minimum >= -tolerance
+    )
 
 
 def run_self_tests() -> None:
@@ -420,13 +566,19 @@ def run_self_tests() -> None:
     )
 
     assert np.isclose(
-        negativity(product_rho, (2, 2)),
+        negativity(
+            product_rho,
+            (2, 2),
+        ),
         0.0,
         atol=tolerance,
     )
 
     assert np.isclose(
-        logarithmic_negativity(product_rho, (2, 2)),
+        logarithmic_negativity(
+            product_rho,
+            (2, 2),
+        ),
         0.0,
         atol=tolerance,
     )
@@ -448,13 +600,19 @@ def run_self_tests() -> None:
     )
 
     assert np.isclose(
-        negativity(bell_rho, (2, 2)),
+        negativity(
+            bell_rho,
+            (2, 2),
+        ),
         0.5,
         atol=tolerance,
     )
 
     assert np.isclose(
-        logarithmic_negativity(bell_rho, (2, 2)),
+        logarithmic_negativity(
+            bell_rho,
+            (2, 2),
+        ),
         1.0,
         atol=tolerance,
     )
@@ -540,6 +698,21 @@ def run_self_tests() -> None:
         atol=tolerance,
     )
 
+    # La norme de trace doit accepter une matrice rectangulaire.
+    rectangular = np.array(
+        [
+            [3.0, 0.0, 0.0],
+            [0.0, 4.0, 0.0],
+        ],
+        dtype=np.complex128,
+    )
+
+    assert np.isclose(
+        trace_norm(rectangular),
+        7.0,
+        atol=tolerance,
+    )
+
     # Rejet de dimensions incompatibles.
     try:
         partial_transpose(
@@ -567,7 +740,110 @@ def run_self_tests() -> None:
             "Un sous-système inconnu aurait dû être rejeté."
         )
 
+    # Rejet des dimensions booléennes.
+    for invalid_dimensions in (
+        (True, 2),
+        (2, np.bool_(True)),
+        (2.0, 2),
+        (0, 2),
+    ):
+        try:
+            _validate_dimensions(invalid_dimensions)
+        except LogarithmicNegativityError:
+            pass
+        else:
+            raise AssertionError(
+                f"Dimensions invalides non rejetées : "
+                f"{invalid_dimensions!r}."
+            )
+
+    # Rejet des tolérances booléennes et invalides.
+    for invalid_tolerance in (
+        True,
+        np.bool_(True),
+        0.0,
+        -1.0,
+        float("inf"),
+    ):
+        try:
+            _validate_tolerance(invalid_tolerance)
+        except LogarithmicNegativityError:
+            pass
+        else:
+            raise AssertionError(
+                f"Tolérance invalide non rejetée : "
+                f"{invalid_tolerance!r}."
+            )
+
+    # Une base proche de 1, mais différente de 1, est valide.
+    near_one_base = 1.000001
+
+    near_one_result = logarithmic_negativity(
+        bell_rho,
+        (2, 2),
+        logarithm_base=near_one_base,
+    )
+
+    expected_near_one = (
+        np.log(2.0) / np.log1p(near_one_base - 1.0)
+    )
+
+    assert np.isclose(
+        near_one_result,
+        expected_near_one,
+        rtol=1e-10,
+        atol=0.0,
+    )
+
+    # Une base égale à 1 doit être rejetée.
+    try:
+        logarithmic_negativity(
+            bell_rho,
+            (2, 2),
+            logarithm_base=1.0,
+        )
+    except LogarithmicNegativityError:
+        pass
+    else:
+        raise AssertionError(
+            "La base logarithmique 1 aurait dû être rejetée."
+        )
+
+    # Une base booléenne doit être rejetée.
+    try:
+        logarithmic_negativity(
+            bell_rho,
+            (2, 2),
+            logarithm_base=True,
+        )
+    except LogarithmicNegativityError:
+        pass
+    else:
+        raise AssertionError(
+            "Une base logarithmique booléenne aurait dû être rejetée."
+        )
+
+    # Rejet d'une matrice non hermitienne.
+    non_hermitian = np.array(
+        [
+            [0.5, 0.2j],
+            [0.0, 0.5],
+        ],
+        dtype=np.complex128,
+    )
+
+    try:
+        validate_density_matrix(non_hermitian)
+    except LogarithmicNegativityError:
+        pass
+    else:
+        raise AssertionError(
+            "Une matrice non hermitienne aurait dû être rejetée."
+        )
+
 
 if __name__ == "__main__":
     run_self_tests()
-    print("logarithmic_negativity.py: all self-tests passed.")
+    print(
+        "logarithmic_negativity.py: all self-tests passed."
+    )
