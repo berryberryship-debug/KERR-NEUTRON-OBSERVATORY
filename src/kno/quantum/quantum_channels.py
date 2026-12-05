@@ -57,6 +57,7 @@ All implemented channels are trace-preserving.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from numbers import Real
 from typing import Literal, Sequence
 
 import numpy as np
@@ -79,7 +80,7 @@ def _as_complex_matrix(
     """Return a finite complex matrix copy."""
     try:
         matrix = np.asarray(value, dtype=np.complex128)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise QuantumChannelError(
             f"{name} cannot be converted to a complex matrix."
         ) from exc
@@ -98,25 +99,28 @@ def _as_complex_matrix(
 
 
 def _validate_tolerance(tolerance: float) -> float:
-    """Validate a positive finite numerical tolerance."""
-    if isinstance(tolerance, bool) or not np.isscalar(tolerance):
-        raise TypeError(
-            "tolerance must be a positive finite real number."
+    """Validate a positive finite real numerical tolerance."""
+    if (
+        isinstance(tolerance, (bool, np.bool_))
+        or not isinstance(tolerance, Real)
+    ):
+        raise QuantumChannelError(
+            "Tolerance must be a positive finite real number."
         )
 
     try:
-        tolerance = float(tolerance)
+        value = float(tolerance)
     except (TypeError, ValueError, OverflowError) as exc:
-        raise TypeError(
-            "tolerance must be a positive finite real number."
+        raise QuantumChannelError(
+            "Tolerance must be a positive finite real number."
         ) from exc
 
-    if not np.isfinite(tolerance) or tolerance <= 0.0:
-        raise ValueError(
-            "tolerance must be positive and finite."
+    if not np.isfinite(value) or value <= 0.0:
+        raise QuantumChannelError(
+            "Tolerance must be positive and finite."
         )
 
-    return tolerance
+    return value
 
 
 def _validate_probability(
@@ -125,18 +129,37 @@ def _validate_probability(
     name: str = "probability",
 ) -> float:
     """Validate a probability in the closed interval [0, 1]."""
-    if isinstance(probability, bool) or not np.isscalar(probability):
-        raise TypeError(f"{name} must be a real scalar.")
+    if (
+        isinstance(probability, (bool, np.bool_))
+        or not isinstance(probability, Real)
+    ):
+        raise QuantumChannelError(
+            f"{name} must be a real scalar."
+        )
 
     try:
         value = float(probability)
     except (TypeError, ValueError, OverflowError) as exc:
-        raise TypeError(f"{name} must be a real scalar.") from exc
+        raise QuantumChannelError(
+            f"{name} must be a real scalar."
+        ) from exc
 
     if not np.isfinite(value) or not 0.0 <= value <= 1.0:
-        raise ValueError(f"{name} must lie in [0, 1].")
+        raise QuantumChannelError(
+            f"{name} must be finite and lie in [0, 1]."
+        )
 
     return value
+
+
+def _validate_subsystem(subsystem: str) -> Subsystem:
+    """Validate and return a local subsystem identifier."""
+    if subsystem not in ("A", "B"):
+        raise QuantumChannelError(
+            "Subsystem must be 'A' or 'B'."
+        )
+
+    return subsystem
 
 
 def _validate_density_matrix(
@@ -145,7 +168,7 @@ def _validate_density_matrix(
     tolerance: float,
 ) -> Array:
     """Validate Hermiticity, unit trace and positive semidefiniteness."""
-    tolerance = _validate_tolerance(tolerance)
+    tol = _validate_tolerance(tolerance)
 
     rho = _as_complex_matrix(
         density_matrix,
@@ -166,7 +189,7 @@ def _validate_density_matrix(
         np.linalg.norm(rho - rho.conj().T, ord="fro")
     )
 
-    if hermiticity_error > tolerance:
+    if not np.isfinite(hermiticity_error) or hermiticity_error > tol:
         raise QuantumChannelError(
             "Density matrix is not Hermitian: "
             f"error={hermiticity_error:.3e}."
@@ -177,18 +200,23 @@ def _validate_density_matrix(
     trace = np.trace(rho)
 
     if (
-        abs(trace.imag) > tolerance
-        or abs(trace.real - 1.0) > tolerance
+        abs(float(trace.imag)) > tol
+        or abs(float(trace.real) - 1.0) > tol
     ):
         raise QuantumChannelError(
             f"Density matrix must have unit trace; found {trace}."
         )
 
-    eigenvalues = np.linalg.eigvalsh(rho)
+    try:
+        eigenvalues = np.linalg.eigvalsh(rho)
+    except np.linalg.LinAlgError as exc:
+        raise QuantumChannelError(
+            "Density matrix eigendecomposition failed."
+        ) from exc
 
     minimum_eigenvalue = float(eigenvalues.min())
 
-    if minimum_eigenvalue < -tolerance:
+    if minimum_eigenvalue < -tol:
         raise QuantumChannelError(
             "Density matrix is not positive semidefinite: "
             f"minimum eigenvalue={minimum_eigenvalue:.3e}."
@@ -203,11 +231,11 @@ def _validate_kraus_operators(
     tolerance: float,
 ) -> tuple[Array, ...]:
     """Validate a square trace-preserving Kraus representation."""
-    tolerance = _validate_tolerance(tolerance)
+    tol = _validate_tolerance(tolerance)
 
     try:
         operators_input = tuple(kraus_operators)
-    except TypeError as exc:
+    except (TypeError, ValueError) as exc:
         raise QuantumChannelError(
             "kraus_operators must be a non-empty sequence."
         ) from exc
@@ -247,6 +275,11 @@ def _validate_kraus_operators(
     for operator in operators:
         completeness += operator.conj().T @ operator
 
+    if not np.all(np.isfinite(completeness)):
+        raise QuantumChannelError(
+            "Kraus completeness operator contains non-finite values."
+        )
+
     identity = np.eye(
         dimension,
         dtype=np.complex128,
@@ -256,7 +289,7 @@ def _validate_kraus_operators(
         np.linalg.norm(completeness - identity, ord="fro")
     )
 
-    if completeness_error > tolerance:
+    if not np.isfinite(completeness_error) or completeness_error > tol:
         raise QuantumChannelError(
             "Kraus operators are not trace-preserving: "
             f"completeness error={completeness_error:.3e}."
@@ -284,7 +317,7 @@ def _is_unitary(
         ord="fro",
     )
 
-    return bool(error <= tolerance)
+    return bool(np.isfinite(error) and error <= tolerance)
 
 
 @dataclass(frozen=True, slots=True, init=False)
@@ -428,10 +461,11 @@ def depolarizing_channel(
         probability,
         name="depolarizing probability",
     )
+    tol = _validate_tolerance(tolerance)
 
     rho = _validate_density_matrix(
         density_matrix,
-        tolerance=tolerance,
+        tolerance=tol,
     )
 
     if rho.shape != (2, 2):
@@ -466,7 +500,7 @@ def depolarizing_channel(
     return apply_kraus_channel(
         rho,
         kraus,
-        tolerance=tolerance,
+        tolerance=tol,
     )
 
 
@@ -487,10 +521,11 @@ def dephasing_channel(
         probability,
         name="dephasing probability",
     )
+    tol = _validate_tolerance(tolerance)
 
     rho = _validate_density_matrix(
         density_matrix,
-        tolerance=tolerance,
+        tolerance=tol,
     )
 
     if rho.shape != (2, 2):
@@ -513,7 +548,7 @@ def dephasing_channel(
     return apply_kraus_channel(
         rho,
         kraus,
-        tolerance=tolerance,
+        tolerance=tol,
     )
 
 
@@ -535,10 +570,11 @@ def amplitude_damping_channel(
         probability,
         name="amplitude-damping probability",
     )
+    tol = _validate_tolerance(tolerance)
 
     rho = _validate_density_matrix(
         density_matrix,
-        tolerance=tolerance,
+        tolerance=tol,
     )
 
     if rho.shape != (2, 2):
@@ -565,7 +601,7 @@ def amplitude_damping_channel(
     return apply_kraus_channel(
         rho,
         [k0, k1],
-        tolerance=tolerance,
+        tolerance=tol,
     )
 
 
@@ -588,9 +624,7 @@ def apply_local_channel(
         K_local = I ⊗ K
     """
     tol = _validate_tolerance(tolerance)
-
-    if subsystem not in ("A", "B"):
-        raise ValueError("subsystem must be 'A' or 'B'.")
+    subsystem = _validate_subsystem(subsystem)
 
     rho = _validate_density_matrix(
         density_matrix,
@@ -750,7 +784,6 @@ def _run_self_tests() -> None:
 
     tolerance = 1e-10
 
-    # Computational basis states.
     rho_0 = np.array(
         [[1, 0], [0, 0]],
         dtype=np.complex128,
@@ -761,9 +794,9 @@ def _run_self_tests() -> None:
         dtype=np.complex128,
     )
 
-    # Identity channel.
     identity = np.eye(2, dtype=np.complex128)
 
+    # Identity channel.
     assert_allclose(
         unitary_channel(rho_0, identity),
         rho_0,
@@ -783,7 +816,7 @@ def _run_self_tests() -> None:
         atol=tolerance,
     )
 
-    # Dephasing preserves populations and removes coherence at p=0.5.
+    # Dephasing removes coherence at p=0.5.
     plus = np.array(
         [1.0, 1.0],
         dtype=np.complex128,
@@ -791,11 +824,9 @@ def _run_self_tests() -> None:
 
     rho_plus = np.outer(plus, plus.conj())
 
-    expected_dephased = 0.5 * identity
-
     assert_allclose(
         dephasing_channel(rho_plus, 0.5),
-        expected_dephased,
+        0.5 * identity,
         atol=tolerance,
     )
 
@@ -825,7 +856,7 @@ def _run_self_tests() -> None:
 
     rho_bell = np.outer(bell, bell.conj())
 
-    # Local phase flip on A at p=1 transforms Phi+ into Phi-.
+    # Local phase flip on A transforms Phi+ into Phi-.
     phi_minus = np.array(
         [1.0, 0.0, 0.0, -1.0],
         dtype=np.complex128,
@@ -846,7 +877,7 @@ def _run_self_tests() -> None:
         atol=tolerance,
     )
 
-    # Local depolarization at p=1/2 produces I/2 ⊗ rho_B.
+    # Complete depolarization on A gives I/2 tensor rho_B.
     rho_b = 0.5 * identity
 
     expected_local_depolarized = np.kron(
@@ -864,7 +895,7 @@ def _run_self_tests() -> None:
         atol=tolerance,
     )
 
-    # Local amplitude damping on A maps |11> to |01> at gamma=1.
+    # Local amplitude damping on A maps |11> to |01>.
     ket_11 = np.array(
         [0.0, 0.0, 0.0, 1.0],
         dtype=np.complex128,
@@ -960,6 +991,40 @@ def _run_self_tests() -> None:
     else:
         raise AssertionError(
             "A non-unitary operator was accepted."
+        )
+
+    # Reject boolean probability and tolerance.
+    for invalid_probability in (True, np.bool_(False)):
+        try:
+            _validate_probability(invalid_probability)
+        except QuantumChannelError:
+            pass
+        else:
+            raise AssertionError(
+                "A boolean probability was accepted."
+            )
+
+    try:
+        _validate_tolerance(np.bool_(True))
+    except QuantumChannelError:
+        pass
+    else:
+        raise AssertionError(
+            "A boolean tolerance was accepted."
+        )
+
+    # Reject invalid subsystem.
+    try:
+        apply_local_channel(
+            np.eye(4, dtype=np.complex128) / 4.0,
+            [np.eye(2, dtype=np.complex128)],
+            subsystem="C",  # type: ignore[arg-type]
+        )
+    except QuantumChannelError:
+        pass
+    else:
+        raise AssertionError(
+            "An invalid subsystem was accepted."
         )
 
     print("quantum_channels.py: all self-tests passed.")
