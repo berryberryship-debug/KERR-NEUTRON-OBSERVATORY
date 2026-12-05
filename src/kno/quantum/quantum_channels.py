@@ -98,6 +98,24 @@ def _as_complex_matrix(
     return np.array(matrix, dtype=np.complex128, copy=True)
 
 
+def _immutable_complex_matrix(matrix: Array) -> Array:
+    """Return a complex matrix backed by an immutable bytes buffer.
+
+    Unlike setflags(write=False) on an owning ndarray, the returned
+    array cannot have write access re-enabled with setflags(write=True).
+    """
+    contiguous = np.ascontiguousarray(
+        matrix,
+        dtype=np.complex128,
+    )
+    immutable_buffer = contiguous.tobytes(order="C")
+
+    return np.frombuffer(
+        immutable_buffer,
+        dtype=np.complex128,
+    ).reshape(contiguous.shape)
+
+
 def _validate_tolerance(tolerance: float) -> float:
     """Validate a positive finite real numerical tolerance."""
     if (
@@ -154,7 +172,7 @@ def _validate_probability(
 
 def _validate_subsystem(subsystem: str) -> Subsystem:
     """Validate and return a local subsystem identifier."""
-    if subsystem not in ("A", "B"):
+    if not isinstance(subsystem, str) or subsystem not in ("A", "B"):
         raise QuantumChannelError(
             "Subsystem must be 'A' or 'B'."
         )
@@ -324,8 +342,8 @@ def _is_unitary(
 class QuantumChannel:
     """Validated finite-dimensional CPTP quantum channel.
 
-    The Kraus operators are stored as read-only arrays. The public
-    property returns defensive copies.
+    Internal Kraus operators and public defensive copies are backed
+    by immutable bytes buffers.
     """
 
     dimension: int
@@ -344,11 +362,10 @@ class QuantumChannel:
             tolerance=tol,
         )
 
-        frozen_operators = []
-
-        for operator in operators:
-            operator.setflags(write=False)
-            frozen_operators.append(operator)
+        frozen_operators = tuple(
+            _immutable_complex_matrix(operator)
+            for operator in operators
+        )
 
         object.__setattr__(
             self,
@@ -359,14 +376,14 @@ class QuantumChannel:
         object.__setattr__(
             self,
             "_kraus_operators",
-            tuple(frozen_operators),
+            frozen_operators,
         )
 
     @property
     def kraus_operators(self) -> tuple[Array, ...]:
-        """Return defensive copies of the Kraus operators."""
+        """Return independent immutable copies of the Kraus operators."""
         return tuple(
-            np.array(operator, copy=True)
+            _immutable_complex_matrix(operator)
             for operator in self._kraus_operators
         )
 
@@ -847,6 +864,35 @@ def _run_self_tests() -> None:
         rho_1,
         atol=tolerance,
     )
+
+    # Immutable Kraus storage and defensive copies.
+    exposed = channel.kraus_operators[0]
+
+    assert not exposed.flags.writeable
+
+    try:
+        exposed.setflags(write=True)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(
+            "Kraus operator write protection can be disabled."
+        )
+
+    try:
+        exposed[0, 0] = 9
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(
+            "Kraus operator mutation was accepted."
+        )
+
+    assert channel.kraus_operators[0][0, 0] == 1
+
+    second_exposed = channel.kraus_operators[0]
+
+    assert not np.shares_memory(exposed, second_exposed)
 
     # Bell state |Phi+>.
     bell = np.array(
