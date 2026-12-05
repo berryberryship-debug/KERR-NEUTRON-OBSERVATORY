@@ -27,10 +27,9 @@ Amortissement d'amplitude :
 
 Dépolarisation :
 
-    E(rho) = (1-p)rho
-             + p/3 (X rho X + Y rho Y + Z rho Z)
+    E(rho) = (1-p)rho + p I/2
 
-À p=1, un qubit est envoyé vers I/2.
+À p=1, tout état de qubit devient I/2.
 
 Les probabilités sont des paramètres de canal. Elles ne
 définissent pas directement un temps de décohérence.
@@ -190,7 +189,7 @@ def validate_density_matrix(
             trace.real,
             1.0,
             atol=tolerance,
-            rtol=tolerance,
+            rtol=0.0,
         )
     ):
         raise DecoherenceError(
@@ -290,7 +289,7 @@ def _validate_kraus_operators(
 
 def apply_kraus_channel(
     density_matrix: NDArray,
-    kraus_operators: tuple[NDArray, ...],
+    kraus_operators: Sequence[NDArray],
     tolerance: float = 1e-10,
 ) -> ComplexMatrix:
     """
@@ -325,7 +324,7 @@ def apply_kraus_channel(
             trace.real,
             1.0,
             atol=10.0 * tolerance,
-            rtol=10.0 * tolerance,
+            rtol=0.0,
         )
     ):
         raise DecoherenceError(
@@ -353,10 +352,7 @@ def phase_damping_operators(
     Opérateurs du canal de déphasage pur d'un qubit.
 
     Les populations sont préservées.
-
-    Les cohérences hors diagonale sont multipliées par :
-
-        (1 - probability)
+    Les cohérences sont multipliées par (1-p).
     """
     p = _validate_probability(probability)
 
@@ -425,8 +421,7 @@ def depolarizing_operators(
     """
     Opérateurs du canal de dépolarisation d'un qubit.
 
-    E(rho) = (1-p)rho
-             + p/3 (X rho X + Y rho Y + Z rho Z)
+    E(rho) = (1-p)rho + p I/2.
 
     À p=1, le résultat est I/2 pour tout état de qubit.
     """
@@ -462,10 +457,10 @@ def depolarizing_operators(
     )
 
     return (
-        np.sqrt(1.0 - p) * identity,
-        np.sqrt(p / 3.0) * sigma_x,
-        np.sqrt(p / 3.0) * sigma_y,
-        np.sqrt(p / 3.0) * sigma_z,
+        np.sqrt(1.0 - 3.0 * p / 4.0) * identity,
+        np.sqrt(p / 4.0) * sigma_x,
+        np.sqrt(p / 4.0) * sigma_y,
+        np.sqrt(p / 4.0) * sigma_z,
     )
 
 
@@ -568,9 +563,7 @@ def purity(
         tolerance,
     )
 
-    value = float(np.trace(rho @ rho).real)
-
-    return value
+    return float(np.trace(rho @ rho).real)
 
 
 def coherence_norm(
@@ -603,7 +596,6 @@ def run_self_tests() -> None:
     """Tests internes déterministes du module."""
     tolerance = 1e-10
 
-    # État pur |+>.
     plus_state = np.array(
         [1.0, 1.0],
         dtype=np.complex128,
@@ -614,7 +606,6 @@ def run_self_tests() -> None:
         plus_state.conj(),
     )
 
-    # Déphasage nul : état inchangé.
     dephasing_zero = apply_dephasing(
         rho_plus,
         0.0,
@@ -624,19 +615,16 @@ def run_self_tests() -> None:
         dephasing_zero,
         rho_plus,
         atol=tolerance,
+        rtol=0.0,
     )
 
-    # Déphasage maximal : cohérences annulées.
     dephasing_full = apply_dephasing(
         rho_plus,
         1.0,
     )
 
-    expected_dephasing = np.array(
-        [
-            [0.5, 0.0],
-            [0.0, 0.5],
-        ],
+    expected_dephasing = 0.5 * np.eye(
+        2,
         dtype=np.complex128,
     )
 
@@ -644,9 +632,9 @@ def run_self_tests() -> None:
         dephasing_full,
         expected_dephasing,
         atol=tolerance,
+        rtol=0.0,
     )
 
-    # Les populations sont préservées pour plusieurs valeurs de p.
     for probability in (0.0, 0.25, 0.5, 0.9, 1.0):
         result = apply_dephasing(
             rho_plus,
@@ -657,15 +645,16 @@ def run_self_tests() -> None:
             np.diag(result),
             np.diag(rho_plus),
             atol=tolerance,
+            rtol=0.0,
         )
 
         assert np.allclose(
             result[0, 1],
             (1.0 - probability) * rho_plus[0, 1],
             atol=tolerance,
+            rtol=0.0,
         )
 
-    # Amortissement complet : |1> devient |0>.
     excited_state = np.array(
         [
             [0.0, 0.0],
@@ -691,9 +680,9 @@ def run_self_tests() -> None:
         damped,
         ground_state,
         atol=tolerance,
+        rtol=0.0,
     )
 
-    # Amortissement nul : état inchangé.
     undamped = apply_amplitude_damping(
         rho_plus,
         0.0,
@@ -703,9 +692,9 @@ def run_self_tests() -> None:
         undamped,
         rho_plus,
         atol=tolerance,
+        rtol=0.0,
     )
 
-    # Amortissement partiel : population excitée multipliée par 1-gamma.
     gamma = 0.4
 
     partial_damping = apply_amplitude_damping(
@@ -717,15 +706,16 @@ def run_self_tests() -> None:
         partial_damping[1, 1],
         0.5 * (1.0 - gamma),
         atol=tolerance,
+        rtol=0.0,
     )
 
     assert np.isclose(
         partial_damping[0, 0],
         0.5 + 0.5 * gamma,
         atol=tolerance,
+        rtol=0.0,
     )
 
-    # Dépolarisation complète : I/2.
     depolarized = apply_depolarizing(
         excited_state,
         1.0,
@@ -740,30 +730,41 @@ def run_self_tests() -> None:
         depolarized,
         maximally_mixed,
         atol=tolerance,
+        rtol=0.0,
     )
 
-    # Dépolarisation nulle : état inchangé.
     assert np.allclose(
         apply_depolarizing(rho_plus, 0.0),
         rho_plus,
         atol=tolerance,
+        rtol=0.0,
     )
 
-    # Vérification de la contraction des cohérences sous dépolarisation.
-    p = 0.3
+    for probability in (0.1, 0.3, 0.7, 1.0):
+        result = apply_depolarizing(
+            rho_plus,
+            probability,
+        )
 
-    depolarized_plus = apply_depolarizing(
-        rho_plus,
-        p,
-    )
+        expected = (
+            (1.0 - probability) * rho_plus
+            + probability * maximally_mixed
+        )
 
-    assert np.allclose(
-        depolarized_plus[0, 1],
-        (1.0 - 4.0 * p / 3.0) * rho_plus[0, 1],
-        atol=tolerance,
-    )
+        assert np.allclose(
+            result,
+            expected,
+            atol=tolerance,
+            rtol=0.0,
+        )
 
-    # Préservation de la trace et de la positivité.
+        assert np.allclose(
+            result[0, 1],
+            (1.0 - probability) * rho_plus[0, 1],
+            atol=tolerance,
+            rtol=0.0,
+        )
+
     for result in (
         dephasing_full,
         damped,
@@ -774,29 +775,29 @@ def run_self_tests() -> None:
             np.trace(result),
             1.0,
             atol=tolerance,
+            rtol=0.0,
         )
 
         assert float(
             np.min(np.linalg.eigvalsh(result))
         ) >= -tolerance
 
-    # Pureté : déphasage maximal de |+> produit I/2.
     assert np.isclose(
         purity(dephasing_full),
         0.5,
         atol=tolerance,
+        rtol=0.0,
     )
 
     assert np.isclose(
         purity(rho_plus),
         1.0,
         atol=tolerance,
+        rtol=0.0,
     )
 
-    # Norme des cohérences : déphasage maximal les annule.
     assert coherence_norm(dephasing_full) < tolerance
 
-    # Vérification de la complétude des opérateurs.
     for operators in (
         phase_damping_operators(0.37),
         amplitude_damping_operators(0.37),
@@ -817,9 +818,9 @@ def run_self_tests() -> None:
             completeness,
             np.eye(2),
             atol=tolerance,
+            rtol=0.0,
         )
 
-    # Rejet d'une probabilité invalide.
     try:
         apply_dephasing(rho_plus, 1.5)
     except DecoherenceError:
@@ -829,7 +830,6 @@ def run_self_tests() -> None:
             "Une probabilité hors de [0, 1] aurait dû être rejetée."
         )
 
-    # Rejet d'une matrice non normalisée.
     try:
         validate_density_matrix(
             np.eye(2, dtype=np.complex128)
@@ -841,7 +841,6 @@ def run_self_tests() -> None:
             "Une matrice de trace incorrecte aurait dû être rejetée."
         )
 
-    # Rejet d'une matrice de densité non positive.
     invalid_density = np.array(
         [
             [1.2, 0.0],
@@ -859,7 +858,6 @@ def run_self_tests() -> None:
             "Une matrice non positive aurait dû être rejetée."
         )
 
-    # Rejet des booléens comme probabilités.
     try:
         apply_dephasing(rho_plus, True)
     except DecoherenceError:
@@ -869,7 +867,6 @@ def run_self_tests() -> None:
             "Un booléen aurait dû être rejeté comme probabilité."
         )
 
-    # Rejet d'une complétude incorrecte.
     try:
         apply_kraus_channel(
             rho_plus,
