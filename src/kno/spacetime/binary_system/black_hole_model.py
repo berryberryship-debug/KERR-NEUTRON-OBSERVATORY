@@ -1,8 +1,9 @@
+
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
 """
-src/kno/binary_system/black_hole_model.py
+src/kno/spacetime/binary_system/black_hole_model.py
 
 Modèle macroscopique d'un trou noir de Kerr.
 
@@ -29,10 +30,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 
-
-G_SI = 6.67430e-11
-C_SI = 299792458.0
-SOLAR_MASS_KG = 1.98847e30
+from kno.units import (
+    G_SI,
+    C_SI,
+    SOLAR_MASS_KG,
+    UnitsError,
+    solar_masses_to_geometric_mass as _solar_mass_conversion,
+)
 
 
 class BlackHoleError(ValueError):
@@ -49,17 +53,24 @@ class BlackHoleParameters:
 
     spin:
         Paramètre spécifique a = J/M, en kilomètres.
-
     """
 
     mass: float
     spin: float = 0.0
 
     def validate(self) -> None:
-        if not math.isfinite(self.mass):
+        try:
+            mass_finite = math.isfinite(self.mass)
+            spin_finite = math.isfinite(self.spin)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise BlackHoleError(
+                "La masse et le spin doivent être numériques."
+            ) from exc
+
+        if not mass_finite:
             raise BlackHoleError("La masse doit être finie.")
 
-        if not math.isfinite(self.spin):
+        if not spin_finite:
             raise BlackHoleError("Le spin doit être fini.")
 
         if self.mass <= 0.0:
@@ -67,16 +78,14 @@ class BlackHoleParameters:
 
         if abs(self.spin) > self.mass:
             raise BlackHoleError(
-                "Solution Kerr non extrémale interdite : "
+                "Solution Kerr interdite : "
                 "|a| doit être inférieur ou égal à M."
             )
 
 
 @dataclass(frozen=True)
 class BlackHoleModel:
-    """
-    Interface de calcul des propriétés globales de Kerr.
-    """
+    """Interface de calcul des propriétés globales de Kerr."""
 
     parameters: BlackHoleParameters
 
@@ -184,9 +193,9 @@ class BlackHoleModel:
     @property
     def ergosurface_radius_equator(self) -> float:
         """
-        Rayon de la surface limite stationnaire à l'équateur.
+        Rayon de la surface limite stationnaire à l'équateur :
 
-        r_erg(theta=pi/2) = 2M
+            r_erg(theta=pi/2) = 2M
         """
         return 2.0 * self.mass
 
@@ -194,9 +203,13 @@ class BlackHoleModel:
         """
         Surface limite stationnaire :
 
-            r_erg(theta) =
-                M + sqrt(M² - a² cos²(theta))
+            r_erg(theta) = M + sqrt(M² - a² cos²(theta))
         """
+        try:
+            theta = float(theta)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise BlackHoleError("Angle invalide.") from exc
+
         if not math.isfinite(theta):
             raise BlackHoleError("Angle non fini.")
 
@@ -211,6 +224,11 @@ class BlackHoleModel:
 
     def delta(self, radius: float) -> float:
         """Fonction Delta de Kerr."""
+        try:
+            radius = float(radius)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise BlackHoleError("Rayon invalide.") from exc
+
         if not math.isfinite(radius):
             raise BlackHoleError("Rayon non fini.")
 
@@ -225,8 +243,20 @@ class BlackHoleModel:
         radius: float,
         tolerance: float = 0.0,
     ) -> bool:
+        """Indique si le rayon dépasse l'horizon externe et sa tolérance."""
+        try:
+            radius = float(radius)
+            tolerance = float(tolerance)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise BlackHoleError(
+                "Rayon et tolérance doivent être numériques."
+            ) from exc
+
         if not math.isfinite(radius):
             raise BlackHoleError("Rayon non fini.")
+
+        if not math.isfinite(tolerance):
+            raise BlackHoleError("Tolérance non finie.")
 
         if tolerance < 0.0:
             raise BlackHoleError("Tolérance négative.")
@@ -257,20 +287,15 @@ def solar_masses_to_geometric_mass(
     mass_solar: float,
 ) -> float:
     """
-    Convertit une masse solaire en kilomètres géométriques :
+    Convertit une masse solaire en kilomètres géométriques.
 
-        M_geo = G M_SI / c²
+    La conversion physique est centralisée dans kno.units.
+    L'exception publique reste BlackHoleError.
     """
-    if not math.isfinite(mass_solar) or mass_solar <= 0.0:
-        raise BlackHoleError(
-            "La masse solaire doit être finie et positive."
-        )
-
-    mass_kg = mass_solar * SOLAR_MASS_KG
-
-    return (
-        G_SI * mass_kg / C_SI**2 / 1000.0
-    )
+    try:
+        return _solar_mass_conversion(mass_solar)
+    except UnitsError as exc:
+        raise BlackHoleError(str(exc)) from exc
 
 
 def create_black_hole_from_solar_units(
@@ -281,8 +306,13 @@ def create_black_hole_from_solar_units(
     Construit un trou noir de Kerr à partir de M/M_solaire
     et du spin sans dimension chi.
 
-    a = chi M
+        a = chi M
     """
+    try:
+        dimensionless_spin = float(dimensionless_spin)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise BlackHoleError("Spin invalide.") from exc
+
     if not math.isfinite(dimensionless_spin):
         raise BlackHoleError("Spin non fini.")
 
@@ -342,10 +372,17 @@ def self_test() -> None:
     )
 
     assert extremal.is_extremal
+
     assert math.isclose(
         extremal.surface_gravity,
         0.0,
         abs_tol=1e-12,
+    )
+
+    assert math.isclose(
+        solar_masses_to_geometric_mass(10.0),
+        schwarzschild.mass,
+        rel_tol=1e-12,
     )
 
     print("black_hole_model.py : tests élémentaires réussis.")
