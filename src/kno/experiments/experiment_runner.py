@@ -144,8 +144,8 @@ EXPERIMENT_REGISTRY: dict[str, ExperimentDefinition] = {
     "E0": ExperimentDefinition(
         identifier="E0",
         title="Kerr isolé",
-        module_path="src.kno.experiments.baseline_kerr",
-        function_name="run_baseline_kerr",
+        module_path="kno.experiments.baseline_kerr",
+        function_name="evaluate_baseline_kerr",
         parameter_class_name="KerrBaselineParameters",
         description=(
             "Référence géométrique d'un trou noir de Kerr isolé."
@@ -154,7 +154,7 @@ EXPERIMENT_REGISTRY: dict[str, ExperimentDefinition] = {
     "E1": ExperimentDefinition(
         identifier="E1",
         title="Compagnon neutronique",
-        module_path="src.kno.experiments.companion_only",
+        module_path="kno.experiments.companion_only",
         function_name="run_companion_only",
         parameter_class_name="CompanionParameters",
         description=(
@@ -164,7 +164,7 @@ EXPERIMENT_REGISTRY: dict[str, ExperimentDefinition] = {
     "E2": ExperimentDefinition(
         identifier="E2",
         title="Ondes gravitationnelles",
-        module_path="src.kno.experiments.gw_only",
+        module_path="kno.experiments.gw_only",
         function_name="run_gw_experiment",
         parameter_class_name="GWExperimentParameters",
         description=(
@@ -175,8 +175,8 @@ EXPERIMENT_REGISTRY: dict[str, ExperimentDefinition] = {
     "E3": ExperimentDefinition(
         identifier="E3",
         title="Décohérence quantique",
-        module_path="src.kno.experiments.quantum_decoherence",
-        function_name="run_quantum_decoherence",
+        module_path="kno.experiments.quantum_decoherence",
+        function_name="evaluate_quantum_decoherence",
         parameter_class_name="QuantumDecoherenceParameters",
         description=(
             "Décohérence contrôlée d'un état quantique bipartite."
@@ -185,7 +185,7 @@ EXPERIMENT_REGISTRY: dict[str, ExperimentDefinition] = {
     "E4": ExperimentDefinition(
         identifier="E4",
         title="Couplage du système",
-        module_path="src.kno.experiments.coupled_system",
+        module_path="kno.experiments.coupled_system",
         function_name="run_coupled_system",
         parameter_class_name="CoupledSystemParameters",
         description=(

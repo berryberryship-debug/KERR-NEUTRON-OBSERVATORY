@@ -328,6 +328,76 @@ def test_invalid_non_null_photon_is_rejected():
     raise AssertionError("A non-null photon should have been rejected.")
 
 
+
+
+def test_reflection_in_kerr_metric():
+    from kno.spacetime.kerr_metric import KerrParameters, metric
+
+    params = KerrParameters(M=1.0, a=0.5)
+    r = 10.0
+    theta = np.pi / 2.0
+
+    g = metric(r, theta, params)
+    n = kerr_radial_outward_unit_normal(r, theta, params)
+
+    if g[0, 0] >= 0.0:
+        raise AssertionError("Static observer is not admissible.")
+
+    u = np.array([1.0 / np.sqrt(-g[0, 0]), 0.0, 0.0, 0.0])
+    k = u - n
+
+    result = specular_reflection(g, k, u, n)
+
+    assert abs(result.null_residual_out) < 1e-10
+    assert np.isclose(result.frequency_in, 1.0, atol=1e-10)
+    assert np.isclose(result.frequency_out, 1.0, atol=1e-10)
+    assert np.isclose(
+        result.normal_component_out,
+        -result.normal_component_in,
+        atol=1e-10,
+    )
+
+
+
+def test_reflection_with_rotating_mirror():
+    from kno.spacetime.kerr_metric import KerrParameters, metric
+
+    params = KerrParameters(M=1.0, a=0.5)
+    r = 10.0
+    theta = np.pi / 2.0
+    omega = 0.01
+
+    g = metric(r, theta, params)
+    n = kerr_radial_outward_unit_normal(r, theta, params)
+
+    norm_factor = (
+        g[0, 0]
+        + 2.0 * omega * g[0, 3]
+        + omega**2 * g[3, 3]
+    )
+
+    if norm_factor >= 0.0:
+        raise AssertionError("La trajectoire du miroir n'est pas de genre temps.")
+
+    u_t = 1.0 / np.sqrt(-norm_factor)
+    u = np.array([u_t, 0.0, 0.0, omega * u_t])
+
+    assert np.isclose(u @ g @ u, -1.0, atol=1e-10)
+    assert np.isclose(u @ g @ n, 0.0, atol=1e-10)
+
+    k = u - n
+    result = specular_reflection(g, k, u, n)
+
+    assert abs(result.null_residual_out) < 1e-10
+    assert np.isclose(result.frequency_in, 1.0, atol=1e-10)
+    assert np.isclose(result.frequency_out, 1.0, atol=1e-10)
+    assert np.isclose(
+        result.normal_component_out,
+        -result.normal_component_in,
+        atol=1e-10,
+    )
+
+
 if __name__ == "__main__":
     import pytest
 

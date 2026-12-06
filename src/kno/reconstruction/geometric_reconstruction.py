@@ -1,15 +1,11 @@
-
 """
 Geometric reconstruction from pairwise distances.
 
 KERR_NEUTRON_OBSERVATORY
 
 This module implements classical multidimensional scaling (MDS) to
-reconstruct a Euclidean point configuration from pairwise distances.
-
-Given N points and their pairwise distances, classical MDS constructs
-a centered Gram matrix and extracts a low-dimensional coordinate
-representation through eigendecomposition.
+reconstruct a Euclidean point configuration from complete pairwise
+distances.
 
 Mathematical basis
 ------------------
@@ -51,6 +47,8 @@ Input distances and reconstructed coordinates use the same units.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
+from numbers import Integral, Real
 
 import numpy as np
 
@@ -73,6 +71,23 @@ class ReconstructionResult:
     numerical_rank: int
 
 
+def _finite_real(name: str, value: Real) -> float:
+    """Validate a finite real scalar."""
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
+        raise GeometricReconstructionError(
+            f"{name} must be a real scalar."
+        )
+
+    result = float(value)
+
+    if not math.isfinite(result):
+        raise GeometricReconstructionError(
+            f"{name} must be finite."
+        )
+
+    return result
+
+
 def _validate_distance_matrix(
     distances: np.ndarray,
     *,
@@ -81,7 +96,24 @@ def _validate_distance_matrix(
 ) -> np.ndarray:
     """Validate and defensively copy a complete distance matrix."""
 
-    matrix = np.asarray(distances, dtype=float)
+    symmetry_tolerance = _finite_real(
+        "symmetry_tolerance", symmetry_tolerance
+    )
+    diagonal_tolerance = _finite_real(
+        "diagonal_tolerance", diagonal_tolerance
+    )
+
+    if symmetry_tolerance < 0.0 or diagonal_tolerance < 0.0:
+        raise GeometricReconstructionError(
+            "Validation tolerances must be non-negative."
+        )
+
+    try:
+        matrix = np.asarray(distances, dtype=float)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise GeometricReconstructionError(
+            "Distance matrix must contain real numerical values."
+        ) from exc
 
     if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1]:
         raise GeometricReconstructionError(
@@ -116,29 +148,28 @@ def _validate_distance_matrix(
     if not np.allclose(
         np.diag(matrix),
         0.0,
+        rtol=0.0,
         atol=diagonal_tolerance,
     ):
         raise GeometricReconstructionError(
             "Distance matrix diagonal must be zero."
         )
 
-    # Remove insignificant numerical asymmetry.
     matrix = 0.5 * (matrix + matrix.T)
     np.fill_diagonal(matrix, 0.0)
 
-    return matrix
+    return np.array(matrix, dtype=float, copy=True)
 
 
-def squared_distance_matrix(
-    coordinates: np.ndarray,
-) -> np.ndarray:
-    """
-    Calculate pairwise squared Euclidean distances.
+def _validate_coordinates(coordinates: np.ndarray) -> np.ndarray:
+    """Validate a point configuration and return a float copy."""
 
-    Coordinates must have shape (number_of_points, dimension).
-    """
-
-    points = np.asarray(coordinates, dtype=float)
+    try:
+        points = np.asarray(coordinates, dtype=float)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise GeometricReconstructionError(
+            "Coordinates must contain real numerical values."
+        ) from exc
 
     if points.ndim != 2 or points.shape[0] < 2:
         raise GeometricReconstructionError(
@@ -155,9 +186,34 @@ def squared_distance_matrix(
             "Coordinates must contain only finite values."
         )
 
-    differences = points[:, np.newaxis, :] - points[np.newaxis, :, :]
+    return np.array(points, dtype=float, copy=True)
 
-    distances_squared = np.sum(differences**2, axis=-1)
+
+def squared_distance_matrix(
+    coordinates: np.ndarray,
+) -> np.ndarray:
+    """
+    Calculate pairwise squared Euclidean distances.
+
+    Coordinates must have shape (number_of_points, dimension).
+    """
+    points = _validate_coordinates(coordinates)
+
+    with np.errstate(over="ignore", invalid="ignore"):
+        differences = (
+            points[:, np.newaxis, :] - points[np.newaxis, :, :]
+        )
+        distances_squared = np.sum(differences**2, axis=-1)
+
+    if not np.all(np.isfinite(distances_squared)):
+        raise GeometricReconstructionError(
+            "Squared distances overflowed or became non-finite."
+        )
+
+    distances_squared = 0.5 * (
+        distances_squared + distances_squared.T
+    )
+    np.fill_diagonal(distances_squared, 0.0)
 
     return distances_squared
 
@@ -166,7 +222,6 @@ def distance_matrix_from_coordinates(
     coordinates: np.ndarray,
 ) -> np.ndarray:
     """Calculate pairwise Euclidean distances."""
-
     return np.sqrt(squared_distance_matrix(coordinates))
 
 
@@ -176,13 +231,20 @@ def double_centered_gram_matrix(
     """
     Construct the classical MDS Gram matrix.
 
-    B = -1/2 J D² J
+        B = -1/2 J D² J
 
     A Euclidean distance matrix produces a positive-semidefinite
     Gram matrix up to numerical precision.
     """
-
     matrix = _validate_distance_matrix(distances)
+
+    with np.errstate(over="ignore", invalid="ignore"):
+        distances_squared = matrix**2
+
+    if not np.all(np.isfinite(distances_squared)):
+        raise GeometricReconstructionError(
+            "Squared distances overflowed."
+        )
 
     n_points = matrix.shape[0]
 
@@ -191,8 +253,6 @@ def double_centered_gram_matrix(
         - np.ones((n_points, n_points)) / n_points
     )
 
-    distances_squared = matrix**2
-
     gram = (
         -0.5
         * centering
@@ -200,7 +260,17 @@ def double_centered_gram_matrix(
         @ centering
     )
 
+    if not np.all(np.isfinite(gram)):
+        raise GeometricReconstructionError(
+            "Gram matrix contains non-finite values."
+        )
+
     return 0.5 * (gram + gram.T)
+
+
+def _spectral_scale(eigenvalues: np.ndarray) -> float:
+    """Return a scale for relative eigenvalue comparisons."""
+    return float(np.max(np.abs(eigenvalues)))
 
 
 def reconstruct_euclidean_geometry(
@@ -218,7 +288,8 @@ def reconstruct_euclidean_geometry(
         Complete symmetric pairwise distance matrix.
 
     embedding_dimension:
-        Maximum number of coordinate dimensions to retain.
+        Number of coordinate dimensions to retain. If fewer positive
+        eigenvalues exist, remaining coordinate columns are zero-padded.
 
     eigenvalue_tolerance:
         Relative threshold used to identify numerically significant
@@ -226,14 +297,22 @@ def reconstruct_euclidean_geometry(
 
     Notes
     -----
-    If fewer positive eigenvalues exist than requested dimensions,
-    the remaining coordinate columns are zero-padded.
-
     Negative eigenvalues beyond numerical tolerance indicate that
     the supplied distances may not be exactly Euclidean.
-    """
 
+    The algorithm retains the largest positive eigenvalues. It does
+    not force a non-Euclidean distance matrix to become Euclidean
+    without residual error.
+    """
     matrix = _validate_distance_matrix(distances)
+
+    if (
+        isinstance(embedding_dimension, (bool, np.bool_))
+        or not isinstance(embedding_dimension, Integral)
+    ):
+        raise GeometricReconstructionError(
+            "Embedding dimension must be an integer."
+        )
 
     dimension = int(embedding_dimension)
 
@@ -242,42 +321,46 @@ def reconstruct_euclidean_geometry(
             "Embedding dimension must be at least one."
         )
 
-    tolerance = float(eigenvalue_tolerance)
+    tolerance = _finite_real(
+        "eigenvalue_tolerance", eigenvalue_tolerance
+    )
 
-    if not np.isfinite(tolerance) or tolerance <= 0.0:
+    if tolerance <= 0.0:
         raise GeometricReconstructionError(
             "Eigenvalue tolerance must be finite and positive."
         )
 
     gram = double_centered_gram_matrix(matrix)
 
-    eigenvalues, eigenvectors = np.linalg.eigh(gram)
+    try:
+        eigenvalues, eigenvectors = np.linalg.eigh(gram)
+    except np.linalg.LinAlgError as exc:
+        raise GeometricReconstructionError(
+            "Gram matrix eigendecomposition did not converge."
+        ) from exc
 
-    # Descending order, largest eigenvalue first.
     order = np.argsort(eigenvalues)[::-1]
-
     eigenvalues = eigenvalues[order]
     eigenvectors = eigenvectors[:, order]
 
-    scale = max(
-        1.0,
-        float(np.max(np.abs(eigenvalues))),
-    )
+    spectral_scale = _spectral_scale(eigenvalues)
 
-    threshold = tolerance * scale
+    if spectral_scale == 0.0:
+        threshold = 0.0
+    else:
+        threshold = tolerance * spectral_scale
 
     significant_positive = eigenvalues > threshold
+    numerical_rank = int(np.count_nonzero(significant_positive))
 
-    numerical_rank = int(
-        np.count_nonzero(significant_positive)
-    )
+    retained_count = min(dimension, eigenvalues.size)
 
     retained_values = np.maximum(
-        eigenvalues[:dimension],
+        eigenvalues[:retained_count],
         0.0,
     )
 
-    retained_vectors = eigenvectors[:, :dimension]
+    retained_vectors = eigenvectors[:, :retained_count]
 
     coordinates = (
         retained_vectors
@@ -286,13 +369,16 @@ def reconstruct_euclidean_geometry(
 
     if coordinates.shape[1] < dimension:
         padding = np.zeros(
-            (coordinates.shape[0], dimension - coordinates.shape[1])
+            (coordinates.shape[0], dimension - coordinates.shape[1]),
+            dtype=float,
         )
-
         coordinates = np.hstack((coordinates, padding))
 
-    # Centering should already be guaranteed by classical MDS.
-    coordinates -= np.mean(coordinates, axis=0, keepdims=True)
+    coordinates -= np.mean(
+        coordinates,
+        axis=0,
+        keepdims=True,
+    )
 
     reconstructed_distances = distance_matrix_from_coordinates(
         coordinates
@@ -301,12 +387,16 @@ def reconstruct_euclidean_geometry(
     residuals = reconstructed_distances - matrix
 
     denominator = float(np.sum(matrix**2))
+    numerator = float(np.sum(residuals**2))
 
     if denominator == 0.0:
         stress = 0.0
     else:
-        stress = float(
-            np.sqrt(np.sum(residuals**2) / denominator)
+        stress = math.sqrt(numerator / denominator)
+
+    if not math.isfinite(stress):
+        raise GeometricReconstructionError(
+            "Reconstruction stress is not finite."
         )
 
     return ReconstructionResult(
@@ -332,28 +422,32 @@ def is_euclidean_distance_matrix(
     The test checks positive semidefiniteness of the double-centered
     Gram matrix. It is a numerical criterion, not an exact proof.
     """
+    tol = _finite_real("tolerance", tolerance)
 
-    tol = float(tolerance)
-
-    if not np.isfinite(tol) or tol <= 0.0:
+    if tol <= 0.0:
         raise GeometricReconstructionError(
             "Tolerance must be finite and positive."
         )
 
     gram = double_centered_gram_matrix(distances)
 
-    eigenvalues = np.linalg.eigvalsh(gram)
+    try:
+        eigenvalues = np.linalg.eigvalsh(gram)
+    except np.linalg.LinAlgError as exc:
+        raise GeometricReconstructionError(
+            "Gram matrix eigendecomposition did not converge."
+        ) from exc
 
-    scale = max(
-        1.0,
-        float(np.max(np.abs(eigenvalues))),
-    )
+    scale = _spectral_scale(eigenvalues)
+
+    if scale == 0.0:
+        return True
 
     return bool(np.min(eigenvalues) >= -tol * scale)
 
 
 def _run_self_tests() -> None:
-    """Run analytical and numerical consistency checks."""
+    """Run analytical, numerical, and validation consistency checks."""
 
     # Three non-collinear points in a Euclidean plane.
     original = np.array(
@@ -368,7 +462,6 @@ def _run_self_tests() -> None:
 
     assert np.allclose(distances, distances.T)
     assert np.allclose(np.diag(distances), 0.0)
-
     assert is_euclidean_distance_matrix(distances)
 
     result = reconstruct_euclidean_geometry(
@@ -379,21 +472,19 @@ def _run_self_tests() -> None:
     assert result.coordinates.shape == (3, 2)
     assert result.numerical_rank == 2
     assert result.stress < 1e-10
-
     assert np.allclose(
         result.reconstructed_distances,
         distances,
         atol=1e-10,
     )
 
-    # Reconstruction in a larger embedding space must preserve distances.
+    # Reconstruction in a larger embedding space preserves distances.
     result_3d = reconstruct_euclidean_geometry(
         distances,
         embedding_dimension=3,
     )
 
     assert result_3d.coordinates.shape == (3, 3)
-
     assert np.allclose(
         result_3d.reconstructed_distances,
         distances,
@@ -421,6 +512,17 @@ def _run_self_tests() -> None:
     assert collinear_result.numerical_rank == 1
     assert collinear_result.stress < 1e-10
 
+    # Zero distances are valid for coincident points.
+    coincident = np.zeros((3, 3))
+    zero_result = reconstruct_euclidean_geometry(
+        coincident,
+        embedding_dimension=2,
+    )
+
+    assert zero_result.numerical_rank == 0
+    assert zero_result.stress == 0.0
+    assert np.allclose(zero_result.coordinates, 0.0)
+
     # A non-Euclidean three-point distance configuration.
     invalid_euclidean = np.array(
         [
@@ -430,9 +532,17 @@ def _run_self_tests() -> None:
         ]
     )
 
-    assert not is_euclidean_distance_matrix(
-        invalid_euclidean
+    assert not is_euclidean_distance_matrix(invalid_euclidean)
+
+    # Scale invariance of the relative eigenvalue threshold.
+    scale_factor = 1e-8
+    scaled_result = reconstruct_euclidean_geometry(
+        distances * scale_factor,
+        embedding_dimension=2,
     )
+
+    assert scaled_result.numerical_rank == 2
+    assert scaled_result.stress < 1e-10
 
     invalid_calls = (
         lambda: reconstruct_euclidean_geometry(
@@ -447,7 +557,26 @@ def _run_self_tests() -> None:
         ),
         lambda: reconstruct_euclidean_geometry(
             np.array([[0.0, 1.0], [1.0, 0.0]]),
+            embedding_dimension=1.5,
+        ),
+        lambda: reconstruct_euclidean_geometry(
+            np.array([[0.0, 1.0], [1.0, 0.0]]),
             eigenvalue_tolerance=0.0,
+        ),
+        lambda: reconstruct_euclidean_geometry(
+            np.array([[0.0, 1.0], [1.0, 0.0]]),
+            eigenvalue_tolerance=float("nan"),
+        ),
+        lambda: distance_matrix_from_coordinates(
+            np.array([[0.0, 0.0], [float("inf"), 1.0]])
+        ),
+        lambda: is_euclidean_distance_matrix(
+            np.array([[0.0, 1.0], [1.0, 0.0]]),
+            tolerance=-1.0,
+        ),
+        lambda: _validate_distance_matrix(
+            np.array([[0.0, 1.0], [1.0, 0.0]]),
+            symmetry_tolerance=-1.0,
         ),
     )
 

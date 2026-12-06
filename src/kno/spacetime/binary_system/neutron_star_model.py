@@ -1,8 +1,9 @@
+
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
 """
-src/kno/binary_system/neutron_star_model.py
+src/kno/spacetime/binary_system/neutron_star_model.py
 
 Modèle paramétrique d'une étoile à neutrons.
 
@@ -15,10 +16,10 @@ Ce module définit :
     - sa compacité ;
     - sa densité moyenne ;
     - son rayon gravitationnel ;
-    - des conversions SI / unités géométriques.
+    - les conversions SI / unités géométriques.
 
-IMPORTANT
----------
+LIMITES
+-------
 Ce module ne résout pas les équations TOV.
 Il ne construit pas une équation d'état nucléaire.
 Il ne calcule pas une structure interne réaliste.
@@ -32,11 +33,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 
-
-# Constantes SI
-G_SI = 6.67430e-11
-C_SI = 299792458.0
-SOLAR_MASS_KG = 1.98847e30
+from kno.units import (
+    G_SI,
+    C_SI,
+    SOLAR_MASS_KG,
+    UnitsError,
+    solar_masses_to_geometric_mass as _solar_mass_conversion,
+    kilometres_to_geometric_length as _length_conversion,
+    geometric_density_to_si as _density_conversion,
+)
 
 
 class NeutronStarError(ValueError):
@@ -71,10 +76,15 @@ class NeutronStarParameters:
     def validate(self) -> None:
         values = (self.mass, self.radius, self.spin)
 
-        if not all(math.isfinite(value) for value in values):
+        try:
+            if not all(math.isfinite(value) for value in values):
+                raise NeutronStarError(
+                    "Les paramètres doivent être finis."
+                )
+        except (TypeError, ValueError, OverflowError) as exc:
             raise NeutronStarError(
-                "Les paramètres doivent être finis."
-            )
+                "Les paramètres doivent être numériques et finis."
+            ) from exc
 
         if self.mass <= 0.0:
             raise NeutronStarError(
@@ -93,10 +103,17 @@ class NeutronStarParameters:
             )
 
         if self.moment_of_inertia is not None:
-            if (
-                not math.isfinite(self.moment_of_inertia)
-                or self.moment_of_inertia <= 0.0
-            ):
+            try:
+                inertia_valid = (
+                    math.isfinite(self.moment_of_inertia)
+                    and self.moment_of_inertia > 0.0
+                )
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise NeutronStarError(
+                    "Le moment d'inertie doit être numérique."
+                ) from exc
+
+            if not inertia_valid:
                 raise NeutronStarError(
                     "Le moment d'inertie doit être fini et positif."
                 )
@@ -104,9 +121,7 @@ class NeutronStarParameters:
 
 @dataclass(frozen=True)
 class NeutronStarModel:
-    """
-    Interface de calcul des propriétés macroscopiques.
-    """
+    """Interface de calcul des propriétés macroscopiques."""
 
     parameters: NeutronStarParameters
 
@@ -124,17 +139,11 @@ class NeutronStarModel:
 
             C = M/R
         """
-
         return self.parameters.mass / self.parameters.radius
 
     @property
     def schwarzschild_radius(self) -> float:
-        """
-        Rayon de Schwarzschild associé à la masse :
-
-            r_s = 2M
-        """
-
+        """Rayon de Schwarzschild associé à la masse : r_s = 2M."""
         return 2.0 * self.parameters.mass
 
     @property
@@ -147,10 +156,13 @@ class NeutronStarModel:
         Cette quantité est une moyenne globale.
         Elle ne représente pas le profil radial de densité.
         """
-
         return (
             3.0 * self.parameters.mass
-            / (4.0 * math.pi * self.parameters.radius**3)
+            / (
+                4.0
+                * math.pi
+                * self.parameters.radius**3
+            )
         )
 
     @property
@@ -161,9 +173,9 @@ class NeutronStarModel:
             chi = J/M²
 
         Avec spin = J/M :
+
             chi = spin/M
         """
-
         return self.parameters.spin / self.parameters.mass
 
     @property
@@ -174,8 +186,10 @@ class NeutronStarModel:
         Ce contrôle géométrique ne constitue pas un modèle
         d'équilibre hydrostatique.
         """
-
-        return self.parameters.radius < self.schwarzschild_radius
+        return (
+            self.parameters.radius
+            < self.schwarzschild_radius
+        )
 
     def summary(self) -> dict[str, float | bool | None]:
         return {
@@ -183,78 +197,67 @@ class NeutronStarModel:
             "radius": self.parameters.radius,
             "compactness": self.compactness,
             "schwarzschild_radius": self.schwarzschild_radius,
-            "mean_density_geometric": self.mean_density_geometric,
+            "mean_density_geometric": (
+                self.mean_density_geometric
+            ),
             "dimensionless_spin": self.dimensionless_spin,
-            "moment_of_inertia": self.parameters.moment_of_inertia,
+            "moment_of_inertia": (
+                self.parameters.moment_of_inertia
+            ),
             "below_schwarzschild_radius": (
                 self.is_below_schwarzschild_radius
             ),
         }
 
 
-def solar_masses_to_geometric_mass(mass_solar: float) -> float:
+def solar_masses_to_geometric_mass(
+    mass_solar: float,
+) -> float:
     """
-    Convertit une masse solaire en kilomètres géométriques :
+    Convertit une masse solaire en kilomètres géométriques.
 
-        M_geo = G M_SI / c²
-
-    Résultat exprimé en kilomètres.
+    La conversion est centralisée dans kno.units.
+    L'exception publique reste NeutronStarError.
     """
-
-    if not math.isfinite(mass_solar) or mass_solar <= 0.0:
-        raise NeutronStarError(
-            "La masse solaire doit être finie et positive."
-        )
-
-    mass_kg = mass_solar * SOLAR_MASS_KG
-
-    return G_SI * mass_kg / C_SI**2 / 1000.0
+    try:
+        return _solar_mass_conversion(mass_solar)
+    except UnitsError as exc:
+        raise NeutronStarError(str(exc)) from exc
 
 
-def kilometres_to_geometric_length(length_km: float) -> float:
+def kilometres_to_geometric_length(
+    length_km: float,
+) -> float:
     """
-    En unités géométriques exprimées en kilomètres,
-    une longueur conserve sa valeur numérique.
+    Convertit une longueur exprimée en kilomètres
+    en longueur géométrique exprimée en kilomètres.
+
+    La valeur numérique est conservée.
     """
-
-    if not math.isfinite(length_km) or length_km <= 0.0:
-        raise NeutronStarError(
-            "La longueur doit être finie et positive."
-        )
-
-    return float(length_km)
+    try:
+        return _length_conversion(length_km)
+    except UnitsError as exc:
+        raise NeutronStarError(str(exc)) from exc
 
 
 def geometric_density_to_si(
     density_geometric: float,
 ) -> float:
     """
-    Convertit une densité géométrique M/L³ en kg/m³.
-
-    En unités G=c=1 :
-
-        rho_geo = G rho_SI / c²
-
-    Donc :
-
-        rho_SI = rho_geo c² / G
+    Convertit une densité géométrique en kg/m³.
 
     Entrée :
         densité exprimée en km^-2.
 
     Sortie :
-        densité en kg/m³.
+        densité exprimée en kg/m³.
+
+    La conversion est centralisée dans kno.units.
     """
-
-    if not math.isfinite(density_geometric) or density_geometric < 0.0:
-        raise NeutronStarError(
-            "La densité doit être finie et non négative."
-        )
-
-    # km^-2 -> m^-2
-    density_per_m2 = density_geometric / 1e6
-
-    return density_per_m2 * C_SI**2 / G_SI
+    try:
+        return _density_conversion(density_geometric)
+    except UnitsError as exc:
+        raise NeutronStarError(str(exc)) from exc
 
 
 def create_neutron_star_from_solar_units(
@@ -266,13 +269,18 @@ def create_neutron_star_from_solar_units(
     Construit un modèle à partir de masses solaires et kilomètres.
 
     Convention :
+
         chi = J/M²
         spin = J/M = chi M
 
     Le spin est donc stocké comme longueur géométrique.
     """
-
     mass_geo = solar_masses_to_geometric_mass(mass_solar)
+
+    try:
+        spin_dimensionless = float(spin_dimensionless)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise NeutronStarError("Le spin doit être numérique.") from exc
 
     if not math.isfinite(spin_dimensionless):
         raise NeutronStarError("Le spin doit être fini.")
@@ -289,9 +297,7 @@ def create_neutron_star_from_solar_units(
 
 
 def self_test() -> None:
-    """
-    Vérifications élémentaires des dimensions et conversions.
-    """
+    """Vérifications élémentaires des dimensions et conversions."""
 
     star = create_neutron_star_from_solar_units(
         mass_solar=1.4,
@@ -302,15 +308,19 @@ def self_test() -> None:
     assert star.parameters.mass > 0.0
     assert star.parameters.radius == 12.0
     assert star.compactness > 0.0
-    assert star.dimensionless_spin == 0.1
+    assert math.isclose(
+        star.dimensionless_spin,
+        0.1,
+        rel_tol=1e-12,
+    )
 
-    # Pour 1 masse solaire, GM/c² est approximativement 1.477 km.
+    # Pour une masse solaire, GM/c² ≈ 1.477 km.
     solar_mass_length = solar_masses_to_geometric_mass(1.0)
 
     assert math.isclose(
         solar_mass_length,
-        1.4766,
-        rel_tol=5e-4,
+        1.4766696910,
+        rel_tol=1e-9,
     )
 
     assert star.mean_density_geometric > 0.0
@@ -320,6 +330,8 @@ def self_test() -> None:
     )
 
     assert density_si > 0.0
+
+    assert kilometres_to_geometric_length(12.0) == 12.0
 
     print("neutron_star_model.py : tests élémentaires réussis.")
 

@@ -1,0 +1,64 @@
+PROJET : KERR_NEUTRON_OBSERVATORY
+REPRISE : 4 décembre 2026
+
+OBJECTIF SCIENTIFIQUE
+Étudier les corrélations entre les observables d'un système de Kerr
+et le redshift d'un signal réfléchi à proximité de l'horizon.
+À terme : deux probes quantiques intriquées A et B, un observateur C,
+et une analyse de la structure informationnelle et topologique.
+
+ÉTAT DES INTERFACES VÉRIFIÉES
+
+1. src/kno/spacetime/kerr_metric.py
+- KerrParameters(M, a)
+- G = c = 1
+- Signature (-,+,+,+)
+- dimensionless_spin = a/M
+- Horizons : r± = M ± sqrt(M²-a²)
+- Métrique de Boyer-Lindquist.
+
+2. src/kno/propagation/null_geodesics.py
+- NullRay(position, wave_vector, affine_param=0)
+- Coordonnées : (t,r,theta,phi)
+- Vecteur tangent : k^mu
+- make_ray_from_impact_parameter(params, impact_parameter,
+  r_start=200, energy=1, theta=pi/2)
+- Rayon initial entrant, équatorial, Q=0.
+- integrate_null_geodesic(params, initial_ray,
+  lambda_max=800, max_step=0.4, rtol=1e-8,
+  atol=1e-8, stop_at_horizon=True)
+- Retour : lambdas et trajectoire de forme (n,8).
+- Intégrateur DOP853.
+- Arrêt événementiel à l'horizon extérieur.
+
+3. src/kno/communication/redshift.py
+- measured_frequency : omega = -g_mu_nu u^mu k^nu
+- frequency_shift : z = omega_emission / omega_reception - 1
+- Validation des quadrivecteurs et des métriques.
+
+4. Probes déjà examinées
+- src/kno/probes/probe_A.py
+- src/kno/probes/observer_C.py
+
+LIMITES ACTUELLES
+- Pas encore de réflexion physique sur un miroir.
+- Pas encore de branche photon sortante après réflexion.
+- Pas encore d'expérience complète émission-réception.
+- Le constructeur actuel ne traite que les rayons équatoriaux.
+- Ne pas confondre redshift calculé et reconstruction topologique.
+
+PROCHAINE ÉTAPE
+Construire un premier prototype numérique :
+1. Cas témoin Schwarzschild a=0.
+2. Cas Kerr en rotation a non nul.
+3. Photon entrant et réflexion locale sur un miroir extérieur.
+4. Propagation du signal réfléchi vers C.
+5. Calcul de z en fonction du rayon du miroir.
+6. Contrôles de convergence et de conservation.
+
+MÉTHODE DE TRAVAIL
+- Une commande par étape.
+- Ne pas reprendre l'audit général.
+- Ne pas modifier les modules existants avant d'avoir défini
+  l'adaptateur expérimental.
+- Distinguer résultats vérifiés, hypothèses et calculs à réaliser.

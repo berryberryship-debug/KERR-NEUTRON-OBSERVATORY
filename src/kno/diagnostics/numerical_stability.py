@@ -1,5 +1,4 @@
 
-```python
 """
 Numerical stability diagnostics for KERR_NEUTRON_OBSERVATORY.
 
@@ -636,4 +635,3 @@ def run_self_tests() -> None:
 if __name__ == "__main__":
     run_self_tests()
     print("numerical_stability.py: self-tests passed.")
-```

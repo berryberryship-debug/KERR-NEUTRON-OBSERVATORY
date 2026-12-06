@@ -194,6 +194,25 @@ def ergosurface_radius(
     return mass + math.sqrt(max(0.0, discriminant))
 
 
+def _coordinate_orbit_sign(
+    spin_parameter: float,
+    *,
+    prograde: bool,
+) -> float:
+    """Sens orbital dans la coordonnée azimutale phi.
+
+    prograde=True signifie une orbite dans le sens de rotation
+    du trou noir, indépendamment du signe de son paramètre a.
+    """
+
+    direction = 1.0 if prograde else -1.0
+
+    if spin_parameter == 0.0:
+        return direction
+
+    return direction * math.copysign(1.0, spin_parameter)
+
+
 def circular_orbit_angular_velocity(
     mass: float,
     radius: float,
@@ -201,15 +220,10 @@ def circular_orbit_angular_velocity(
     *,
     prograde: bool = True,
 ) -> float:
-    """
-    Return dphi/dt for an equatorial circular Kerr geodesic.
+    """Vitesse angulaire d'une géodésique circulaire équatoriale.
 
-    Omega = ±sqrt(M) / (r^(3/2) ± a sqrt(M))
-
-    The sign convention selects the orbital direction relative
-    to the positive azimuthal coordinate direction.
-
-    The denominator must be positive for the selected branch.
+    prograde=True : orbite dans le sens du spin du trou noir.
+    prograde=False : orbite dans le sens opposé.
     """
 
     if not all(
@@ -235,10 +249,13 @@ def circular_orbit_angular_velocity(
             "prograde must be a boolean."
         )
 
-    sign = 1.0 if prograde else -1.0
+    sign = _coordinate_orbit_sign(
+        spin_parameter,
+        prograde=prograde,
+    )
 
     denominator = (
-        radius**1.5
+        radius ** 1.5
         + sign * spin_parameter * math.sqrt(mass)
     )
 
@@ -257,19 +274,7 @@ def circular_orbit_time_dilation(
     *,
     prograde: bool = True,
 ) -> float:
-    """
-    Return d(tau)/dt for an equatorial circular Kerr geodesic.
-
-    The expression is derived from normalization of the
-    circular-geodesic four-velocity:
-
-    (d tau / dt)^2 =
-        1 - 3M/r + 2 s a sqrt(M)/r^(3/2)
-
-    where s = +1 for prograde and -1 for retrograde motion.
-
-    A positive radicand is required for a timelike orbit.
-    """
+    """Facteur d(tau)/dt pour une géodésique circulaire équatoriale."""
 
     if not all(
         math.isfinite(value)
@@ -294,21 +299,30 @@ def circular_orbit_time_dilation(
             "prograde must be a boolean."
         )
 
-    sign = 1.0 if prograde else -1.0
+    sign = _coordinate_orbit_sign(
+        spin_parameter,
+        prograde=prograde,
+    )
+
+    spin_term = (
+        sign * spin_parameter * math.sqrt(mass)
+        / radius ** 1.5
+    )
 
     radicand = (
         1.0
         - 3.0 * mass / radius
-        + 2.0 * sign * spin_parameter
-        * math.sqrt(mass) / radius**1.5
+        + 2.0 * spin_term
     )
 
-    if radicand <= 0.0:
+    denominator = 1.0 + spin_term
+
+    if radicand <= 0.0 or denominator <= 0.0:
         raise BaselineKerrError(
             "The selected circular orbit is not timelike."
         )
 
-    return math.sqrt(radicand)
+    return math.sqrt(radicand) / denominator
 
 
 def _equatorial_metric_components(
@@ -332,7 +346,7 @@ def _equatorial_metric_components(
             "Spin parameter must satisfy |a| <= M."
         )
 
-    g_tt = 1.0 - 2.0 * mass / radius
+    g_tt = -(1.0 - 2.0 * mass / radius)
 
     g_tphi = -2.0 * mass * spin_parameter / radius
 
@@ -565,6 +579,31 @@ def _run_self_tests() -> None:
 
     assert retrograde.orbit_direction == "retrograde"
     assert retrograde.normalization_residual < 1e-12
+
+    # Spin negatif : l'orbite prograde suit la rotation du trou noir.
+    negative_prograde = evaluate_baseline_kerr(
+        KerrBaselineParameters(
+            mass=1.0,
+            dimensionless_spin=-0.5,
+            radius=10.0,
+            prograde=True,
+        )
+    )
+    assert negative_prograde.angular_velocity < 0.0
+    assert negative_prograde.normalization_residual < 1e-12
+
+    # Spin négatif : l'orbite rétrograde tourne dans le sens opposé.
+    negative_retrograde = evaluate_baseline_kerr(
+        KerrBaselineParameters(
+            mass=1.0,
+            dimensionless_spin=-0.5,
+            radius=10.0,
+            prograde=False,
+        )
+    )
+    assert negative_retrograde.angular_velocity > 0.0
+    assert negative_retrograde.orbit_direction == "retrograde"
+    assert negative_retrograde.normalization_residual < 1e-12
 
     # Reject a radius inside the outer horizon.
     invalid_calls = (

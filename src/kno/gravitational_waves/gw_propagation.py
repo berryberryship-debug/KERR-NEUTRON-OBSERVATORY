@@ -1,56 +1,73 @@
-
 """
 Gravitational-wave propagation utilities.
 
 Scope
 -----
-This module provides elementary propagation relations for gravitational
-waves in the geometric-optics / far-zone approximation.
+Elementary propagation relations in the geometric-optics / far-zone
+approximation.
 
 Implemented:
 - flat-spacetime propagation time;
-- inverse-distance amplitude scaling;
+- inverse-distance strain scaling;
 - cosmological frequency redshift;
-- cosmological strain-amplitude scaling under a supplied luminosity
-  distance;
-- a simple propagation record connecting source and observer quantities.
+- cosmological period redshift;
+- strain scaling using a supplied luminosity distance;
+- a propagation record connecting source and observer quantities.
 
 Not implemented:
 - perturbation equations on Kerr spacetime;
 - wave scattering by a black hole;
 - curvature-induced tails;
 - gravitational lensing;
-- polarization transport in a curved spacetime;
+- polarization transport in curved spacetime;
 - numerical solutions of the Teukolsky equation.
 
 Units
 -----
 Geometrized units: G = c = 1.
-
 Distances and times use the same length unit.
 Frequencies use the inverse of that unit.
 Strain is dimensionless.
 
 Conventions
 -----------
-For cosmological redshift z:
+For cosmological redshift z >= 0:
 
     f_observed = f_emitted / (1 + z)
+    T_observed = T_emitted * (1 + z)
 
-For a wave in the far zone:
+For far-zone propagation:
 
-    h proportional to 1 / D_L
+    h_target = h_reference * D_reference / D_target
 
-where D_L is luminosity distance.
+The inverse-distance relation is an amplitude scaling, not a complete
+model of propagation through curved or inhomogeneous spacetime.
 
-The inverse-distance scaling is not a complete model of propagation
-through a curved or inhomogeneous spacetime.
+The supplied emitted_strain in GWPropagationParameters is interpreted
+as a reference amplitude at one geometrized distance unit.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+from numbers import Real
+
+
+def _finite_real(name: str, value: Real) -> float:
+    """Validate a finite real scalar and return it as a float."""
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise ValueError(f"{name} must be a real number.")
+
+    try:
+        result = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} must be a finite real number.") from exc
+
+    if not math.isfinite(result):
+        raise ValueError(f"{name} must be finite.")
+
+    return result
 
 
 @dataclass(frozen=True)
@@ -63,27 +80,21 @@ class GWPropagationParameters:
     redshift: float = 0.0
 
     def validate(self) -> None:
-        values = {
-            "source_distance": self.source_distance,
-            "emitted_frequency": self.emitted_frequency,
-            "emitted_strain": self.emitted_strain,
-            "redshift": self.redshift,
-        }
+        distance = _finite_real("source_distance", self.source_distance)
+        frequency = _finite_real("emitted_frequency", self.emitted_frequency)
+        strain = _finite_real("emitted_strain", self.emitted_strain)
+        redshift = _finite_real("redshift", self.redshift)
 
-        for name, value in values.items():
-            if not math.isfinite(value):
-                raise ValueError(f"{name} must be finite.")
-
-        if self.source_distance < 0.0:
+        if distance < 0.0:
             raise ValueError("source_distance must be non-negative.")
 
-        if self.emitted_frequency <= 0.0:
+        if frequency <= 0.0:
             raise ValueError("emitted_frequency must be positive.")
 
-        if self.emitted_strain < 0.0:
+        if strain < 0.0:
             raise ValueError("emitted_strain must be non-negative.")
 
-        if self.redshift < 0.0:
+        if redshift < 0.0:
             raise ValueError(
                 "This elementary cosmological model assumes redshift >= 0."
             )
@@ -108,9 +119,10 @@ def flat_spacetime_propagation_time(distance: float) -> float:
     This is a flat-spacetime travel-time relation, not a Shapiro-delay
     calculation.
     """
+    distance = _finite_real("distance", distance)
 
-    if not math.isfinite(distance) or distance < 0.0:
-        raise ValueError("distance must be finite and non-negative.")
+    if distance < 0.0:
+        raise ValueError("distance must be non-negative.")
 
     return distance
 
@@ -127,15 +139,15 @@ def inverse_distance_strain(
 
     Both distances must be strictly positive.
     """
-
-    values = (
-        reference_strain,
-        reference_distance,
-        target_distance,
+    reference_strain = _finite_real(
+        "reference_strain", reference_strain
     )
-
-    if not all(math.isfinite(v) for v in values):
-        raise ValueError("All inputs must be finite.")
+    reference_distance = _finite_real(
+        "reference_distance", reference_distance
+    )
+    target_distance = _finite_real(
+        "target_distance", target_distance
+    )
 
     if reference_strain < 0.0:
         raise ValueError("reference_strain must be non-negative.")
@@ -143,37 +155,58 @@ def inverse_distance_strain(
     if reference_distance <= 0.0 or target_distance <= 0.0:
         raise ValueError("Both distances must be positive.")
 
-    return reference_strain * reference_distance / target_distance
+    result = reference_strain * reference_distance / target_distance
+
+    if not math.isfinite(result):
+        raise ValueError("The rescaled strain is not finite.")
+
+    return result
 
 
 def cosmological_frequency_redshift(
     emitted_frequency: float,
     redshift: float,
 ) -> float:
-    """Return observed frequency f_obs = f_emit / (1 + z)."""
+    """Return observed frequency: f_obs = f_emit / (1 + z)."""
+    emitted_frequency = _finite_real(
+        "emitted_frequency", emitted_frequency
+    )
+    redshift = _finite_real("redshift", redshift)
 
-    if not math.isfinite(emitted_frequency) or emitted_frequency <= 0.0:
-        raise ValueError("emitted_frequency must be finite and positive.")
+    if emitted_frequency <= 0.0:
+        raise ValueError("emitted_frequency must be positive.")
 
-    if not math.isfinite(redshift) or redshift < 0.0:
-        raise ValueError("redshift must be finite and non-negative.")
+    if redshift < 0.0:
+        raise ValueError("redshift must be non-negative.")
 
-    return emitted_frequency / (1.0 + redshift)
+    result = emitted_frequency / (1.0 + redshift)
+
+    if not math.isfinite(result) or result <= 0.0:
+        raise ValueError("The observed frequency is outside the finite range.")
+
+    return result
 
 
 def cosmological_period_redshift(
     emitted_period: float,
     redshift: float,
 ) -> float:
-    """Return observed period T_obs = T_emit * (1 + z)."""
+    """Return observed period: T_obs = T_emit * (1 + z)."""
+    emitted_period = _finite_real("emitted_period", emitted_period)
+    redshift = _finite_real("redshift", redshift)
 
-    if not math.isfinite(emitted_period) or emitted_period <= 0.0:
-        raise ValueError("emitted_period must be finite and positive.")
+    if emitted_period <= 0.0:
+        raise ValueError("emitted_period must be positive.")
 
-    if not math.isfinite(redshift) or redshift < 0.0:
-        raise ValueError("redshift must be finite and non-negative.")
+    if redshift < 0.0:
+        raise ValueError("redshift must be non-negative.")
 
-    return emitted_period * (1.0 + redshift)
+    result = emitted_period * (1.0 + redshift)
+
+    if not math.isfinite(result):
+        raise ValueError("The observed period is not finite.")
+
+    return result
 
 
 def cosmological_strain_from_luminosity_distance(
@@ -186,10 +219,9 @@ def cosmological_strain_from_luminosity_distance(
 
         h_obs = h_ref * D_ref / D_L
 
-    This function does not calculate D_L from a cosmological model.
-    It only applies the supplied distance scaling.
+    This function does not calculate luminosity distance from a
+    cosmological model. It only applies the supplied distance scaling.
     """
-
     return inverse_distance_strain(
         emitted_amplitude_scale,
         source_reference_distance,
@@ -201,53 +233,80 @@ def evaluate_propagation(
     parameters: GWPropagationParameters,
 ) -> GWPropagationResult:
     """
-    Evaluate the elementary propagation quantities.
+    Evaluate elementary propagation quantities.
 
-    The strain is rescaled from a reference distance of one unit to the
-    supplied source_distance. This convention is explicit but does not
-    replace a physical source-to-observer luminosity-distance model.
+    emitted_strain is interpreted as a reference amplitude at one
+    geometrized distance unit. source_distance is the propagation
+    distance in the same units.
+
+    This convention does not replace a physical source-to-observer
+    luminosity-distance model.
     """
+    if not isinstance(parameters, GWPropagationParameters):
+        raise TypeError(
+            "parameters must be a GWPropagationParameters instance."
+        )
 
     parameters.validate()
 
-    observed_frequency = cosmological_frequency_redshift(
-        parameters.emitted_frequency,
-        parameters.redshift,
-    )
+    distance = float(parameters.source_distance)
+    emitted_frequency = float(parameters.emitted_frequency)
+    emitted_strain = float(parameters.emitted_strain)
+    redshift = float(parameters.redshift)
 
-    observed_period = 1.0 / observed_frequency
-
-    # The supplied emitted_strain is interpreted as a reference amplitude
-    # at one geometrized distance unit.
-    if parameters.source_distance == 0.0:
+    if distance <= 0.0:
         raise ValueError(
             "source_distance must be positive to evaluate far-zone strain."
         )
 
-    observed_strain = (
-        parameters.emitted_strain / parameters.source_distance
+    observed_frequency = cosmological_frequency_redshift(
+        emitted_frequency,
+        redshift,
     )
 
+    observed_period = 1.0 / observed_frequency
+
+    if not math.isfinite(observed_period):
+        raise ValueError("The observed period is not finite.")
+
+    observed_strain = inverse_distance_strain(
+        emitted_strain,
+        1.0,
+        distance,
+    )
+
+    frequency_ratio = observed_frequency / emitted_frequency
+
+    strain_ratio = (
+        observed_strain / emitted_strain
+        if emitted_strain > 0.0
+        else 0.0
+    )
+
+    values = (
+        distance,
+        observed_frequency,
+        observed_period,
+        observed_strain,
+        frequency_ratio,
+        strain_ratio,
+    )
+
+    if not all(math.isfinite(value) for value in values):
+        raise ValueError("Propagation produced a non-finite result.")
+
     return GWPropagationResult(
-        propagation_time=flat_spacetime_propagation_time(
-            parameters.source_distance
-        ),
+        propagation_time=flat_spacetime_propagation_time(distance),
         observed_frequency=observed_frequency,
         observed_period=observed_period,
         observed_strain=observed_strain,
-        frequency_ratio=(
-            observed_frequency / parameters.emitted_frequency
-        ),
-        strain_ratio=(
-            observed_strain / parameters.emitted_strain
-            if parameters.emitted_strain > 0.0
-            else 0.0
-        ),
+        frequency_ratio=frequency_ratio,
+        strain_ratio=strain_ratio,
     )
 
 
 def self_test() -> None:
-    """Basic algebraic and numerical consistency checks."""
+    """Algebraic, numerical, and validation consistency checks."""
 
     assert flat_spacetime_propagation_time(10.0) == 10.0
 
@@ -256,21 +315,18 @@ def self_test() -> None:
         reference_distance=10.0,
         target_distance=20.0,
     )
-
     assert math.isclose(scaled, 1.0, rel_tol=1e-12)
 
     observed = cosmological_frequency_redshift(
         emitted_frequency=100.0,
         redshift=1.0,
     )
-
     assert math.isclose(observed, 50.0, rel_tol=1e-12)
 
     period = cosmological_period_redshift(
         emitted_period=0.01,
         redshift=1.0,
     )
-
     assert math.isclose(period, 0.02, rel_tol=1e-12)
 
     parameters = GWPropagationParameters(
@@ -283,30 +339,75 @@ def self_test() -> None:
     result = evaluate_propagation(parameters)
 
     assert math.isclose(
-        result.observed_frequency,
-        50.0,
-        rel_tol=1e-12,
+        result.propagation_time, 100.0, rel_tol=1e-12
+    )
+    assert math.isclose(
+        result.observed_frequency, 50.0, rel_tol=1e-12
+    )
+    assert math.isclose(
+        result.observed_period, 0.02, rel_tol=1e-12
+    )
+    assert math.isclose(
+        result.observed_strain, 1e-5, rel_tol=1e-12
+    )
+    assert math.isclose(
+        result.frequency_ratio, 0.5, rel_tol=1e-12
+    )
+    assert math.isclose(
+        result.strain_ratio, 0.01, rel_tol=1e-12
     )
 
+    # Zero emitted strain is valid and must remain zero.
+    zero_strain = evaluate_propagation(
+        GWPropagationParameters(
+            source_distance=10.0,
+            emitted_frequency=20.0,
+            emitted_strain=0.0,
+            redshift=0.0,
+        )
+    )
+    assert zero_strain.observed_strain == 0.0
+    assert zero_strain.strain_ratio == 0.0
+
+    # Luminosity-distance scaling uses the same inverse-distance law.
+    luminosity_scaled = cosmological_strain_from_luminosity_distance(
+        emitted_amplitude_scale=4e-3,
+        source_reference_distance=10.0,
+        luminosity_distance=40.0,
+    )
     assert math.isclose(
-        result.observed_period,
-        0.02,
-        rel_tol=1e-12,
+        luminosity_scaled, 1e-3, rel_tol=1e-12
     )
 
-    assert math.isclose(
-        result.observed_strain,
-        1e-5,
-        rel_tol=1e-12,
+    invalid_cases = (
+        lambda: flat_spacetime_propagation_time(-1.0),
+        lambda: flat_spacetime_propagation_time(float("nan")),
+        lambda: inverse_distance_strain(1.0, 0.0, 2.0),
+        lambda: inverse_distance_strain(-1.0, 1.0, 2.0),
+        lambda: cosmological_frequency_redshift(0.0, 1.0),
+        lambda: cosmological_frequency_redshift(10.0, -1.0),
+        lambda: cosmological_period_redshift(-1.0, 1.0),
+        lambda: cosmological_period_redshift(1.0, float("inf")),
+        lambda: evaluate_propagation(
+            GWPropagationParameters(0.0, 10.0, 1e-3, 0.0)
+        ),
+        lambda: evaluate_propagation(
+            GWPropagationParameters(10.0, 10.0, 1e-3, -0.1)
+        ),
+        lambda: evaluate_propagation(
+            GWPropagationParameters(10.0, 10.0, 1e-3, 0.0)
+        ).__class__ if False else _finite_real("test", True),
     )
 
-    assert math.isclose(
-        result.frequency_ratio,
-        0.5,
-        rel_tol=1e-12,
-    )
+    for operation in invalid_cases:
+        try:
+            operation()
+        except (ValueError, TypeError):
+            pass
+        else:
+            raise AssertionError("An invalid input was not rejected.")
 
 
 if __name__ == "__main__":
     self_test()
-    print("gw_propagation.py: self-test completed.")
+    print("gw_propagation.py: self-tests passed.")
