@@ -1,0 +1,23 @@
+cd ~/projets/KERR-NEUTRON-OBSERVATORY && \
+cat > .gitignore <<'EOF'
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.bak
+*.egg-info/
+
+# Environnements
+.venv/
+venv/
+env/
+
+# Tests et couverture
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Outils
+.idea/
+.vscode/
+EOF
