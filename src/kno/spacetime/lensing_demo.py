@@ -6,52 +6,35 @@ lensing_demo.py
 ===============
 
 KERR_NEUTRON_OBSERVATORY
-Expérience : lentille gravitationnelle autour d'un objet de Kerr.
+Banc d'essai et d'audit physique des géodésiques nulles équatoriales.
 
 Rôle
 ----
-Banc d'essai de la propagation des géodésiques nulles.
+Validation quantitative de la propagation géodésique et de la déflexion
+autour d'objets compacts (Schwarzschild et Kerr).
 
-Interfaces utilisées :
+Audit physique instrumenté :
+    1. Conservation de l'énergie de Killing E = -k_t.
+    2. Conservation du moment cinétique axial L_z = k_phi.
+    3. Respect de la contrainte hamiltonienne de nullité g_uv k^u k^v = 0.
+    4. Confinement dans le plan équatorial (theta = pi/2, k^theta = 0).
+    5. Cohérence dynamique aux abords immédiats du seuil critique (b_c).
 
+Interfaces requises :
     kno.spacetime.kerr_metric
     kno.propagation.null_geodesics
 
-Le module distingue :
-
-    - les paramètres géométriques ;
-    - les états intégrés ;
-    - les déflexions numériques ;
-    - les références analytiques faible champ ;
-    - les régimes physiques (capture sous-critique vs diffusion) ;
-    - les échecs de propagation ou de mesure.
-
-Périmètre
----------
-Le propagateur est spécialisé aux rayons équatoriaux.
-
-Cette expérience ne constitue pas une simulation générale
-de lentille gravitationnelle tridimensionnelle dans Kerr.
-
-Convention
-----------
-Coordonnées : (t, r, theta, phi)
-Signature   : (-, +, +, +)
-Unités      : G = c = 1
-
-Important
----------
-Une trajectoire intégrée avec succès n'est pas nécessairement
-suffisamment asymptotique pour permettre une mesure fiable
-de la déflexion.
-
-La mesure est confiée à compute_deflection().
+Conventions :
+    Coordonnées : Boyer-Lindquist (t, r, theta, phi)
+    Signature   : (-, +, +, +)
+    Unités      : G = c = 1
 """
 
 from __future__ import annotations
 
 import sys
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -70,55 +53,75 @@ from kno.propagation.null_geodesics import (
 
 
 # ============================================================
-# SEUILS CRITIQUES ET RÉFÉRENCES THÉORIQUES
+# STRUCTURES DE DIAGNOSTIC PHYSIQUE
 # ============================================================
 
-def critical_impact_parameter(
-    params: KerrParameters,
-    prograde: bool = True,
-) -> float:
+@dataclass(frozen=True)
+class TrajectoryAudit:
+    """Bilan quantitatif de la conservation des invariants sur une géodésique."""
+
+    max_energy_drift: float
+    max_lz_drift: float
+    max_null_constraint_drift: float
+    max_theta_deviation: float
+    max_k_theta: float
+    r_min: float
+    final_r: float
+    final_kr: float
+    is_physically_valid: bool
+    diagnostic_message: str
+
+
+# ============================================================
+# SEUILS CRITIQUES ET RÉFÉRENCES ANALYTIQUES
+# ============================================================
+
+def photon_sphere_radius(params: KerrParameters, prograde: bool = True) -> float:
     """
-    Calcule le paramètre d'impact critique asymptotique b_c
-    pour un rayon équatorial (theta = pi/2).
+    Calcule le rayon équatorial de l'orbite circulaire de photons r_ph.
 
-    Régimes :
-        - b < b_c : capture inévitable par le trou noir.
-        - b = b_c : orbite circulaire instable sur la sphère de photons.
-        - b > b_c : diffusion vers l'infini asymptotique.
-
-    Pour Schwarzschild (a = 0) :
-        r_ph = 3 M
-        b_c  = 3 * sqrt(3) * M ≈ 5.19615242 * M
-
-    Pour Kerr (a > 0) prograde :
-        r_ph = 2 M * (1 + cos( (2/3) * arccos(-a/M) ))
-        b_c  = (r_ph^(3/2) + a * M^(1/2)) / sqrt(r_ph - 2M + 2 a M^(1/2) / r_ph^(1/2))
+    - Schwarzschild (a = 0) : r_ph = 3 M
+    - Kerr (a > 0) prograde : r_ph = 2 M (1 + cos( (2/3) arccos(-a/M) ))
     """
-
     M = float(params.M)
     a = float(params.a)
 
     if a == 0.0:
-        return 3.0 * np.sqrt(3.0) * M
+        return 3.0 * M
 
     chi = a / M
     arg = -chi if prograde else chi
     arg_clipped = float(np.clip(arg, -1.0, 1.0))
-
     theta_ph = (2.0 / 3.0) * np.arccos(arg_clipped)
-    r_ph = 2.0 * M * (1.0 + np.cos(theta_ph))
 
+    return float(2.0 * M * (1.0 + np.cos(theta_ph)))
+
+
+def critical_impact_parameter(params: KerrParameters, prograde: bool = True) -> float:
+    """
+    Calcule le paramètre d'impact critique asymptotique b_c
+    pour un rayon équatorial (theta = pi/2).
+
+    - b < b_c : capture inévitable par le trou noir.
+    - b = b_c : instabilité asymptotique sur la sphère de photons.
+    - b > b_c : diffusion vers l'infini asymptotique.
+    """
+    M = float(params.M)
+    a = float(params.a)
+
+    if a == 0.0:
+        return float(3.0 * np.sqrt(3.0) * M)
+
+    r_ph = photon_sphere_radius(params, prograde=prograde)
     sign = 1.0 if prograde else -1.0
+
     numerator = (r_ph ** 1.5) + sign * a * np.sqrt(M)
     radicand = r_ph - 2.0 * M + 2.0 * sign * a * np.sqrt(M / r_ph)
 
     if radicand <= 0.0:
-        raise ValueError(
-            "Radicande non positif lors du calcul du seuil critique."
-        )
+        raise ValueError("Radicande non physique lors du calcul de b_c.")
 
-    b_crit = numerator / np.sqrt(radicand)
-    return float(b_crit)
+    return float(numerator / np.sqrt(radicand))
 
 
 def weak_field_kerr_deflection(
@@ -130,61 +133,44 @@ def weak_field_kerr_deflection(
     """
     Déflexion en champ faible au premier ordre post-minkowskien
     avec correction de spin (effet Lense-Thirring) :
-
         delta ≈ (4 M / b) ∓ (4 M a / b^2)
     """
-
-    M = float(M)
-    a = float(a)
-    b = float(b)
+    M_val = float(M)
+    a_val = float(a)
+    b_val = float(b)
 
     sign = -1.0 if prograde else +1.0
-    return (4.0 * M / b) + sign * (4.0 * M * a / (b ** 2))
+    return (4.0 * M_val / b_val) + sign * (4.0 * M_val * a_val / (b_val ** 2))
 
 
 # ============================================================
-# VALIDATION
+# VALIDATION DES PARAMÈTRES ET TABLEAUX
 # ============================================================
 
 def _validate_parameters(params: KerrParameters) -> None:
-    """Vérifie les paramètres de la géométrie de Kerr."""
-
+    """Vérifie l'intégrité des paramètres de Kerr."""
     if not isinstance(params, KerrParameters):
-        raise TypeError(
-            "params doit être une instance de KerrParameters."
-        )
+        raise TypeError("params doit être une instance de KerrParameters.")
 
     M = float(params.M)
     a = float(params.a)
 
     if not np.isfinite(M) or M <= 0.0:
-        raise ValueError(
-            "La masse M doit être finie et strictement positive."
-        )
+        raise ValueError("La masse M doit être finie et strictement positive.")
 
     if not np.isfinite(a) or abs(a) > M:
-        raise ValueError(
-            "Le paramètre de rotation doit satisfaire |a| <= M."
-        )
+        raise ValueError("Le spin doit satisfaire |a| <= M.")
 
 
-def _validate_positive_finite(
-    value: float,
-    name: str,
-) -> float:
-    """Valide un paramètre numérique strictement positif."""
-
+def _validate_positive_finite(value: float, name: str) -> float:
+    """Valide un paramètre scalaire fini strictement positif."""
     try:
         result = float(value)
     except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError(
-            f"{name} doit être numérique."
-        ) from exc
+        raise ValueError(f"{name} doit être numérique.") from exc
 
     if not np.isfinite(result) or result <= 0.0:
-        raise ValueError(
-            f"{name} doit être fini et strictement positif."
-        )
+        raise ValueError(f"{name} doit être fini et strictement positif.")
 
     return result
 
@@ -195,85 +181,54 @@ def _validate_ray_parameters(
     r_start: float,
     lambda_max: float,
 ) -> tuple[float, float, float]:
-    """Valide les paramètres nécessaires à un rayon."""
-
+    """Valide les conditions initiales d'un rayon géodésique."""
     _validate_parameters(params)
 
-    b = _validate_positive_finite(b, "b")
-    r_start = _validate_positive_finite(r_start, "r_start")
-    lambda_max = _validate_positive_finite(
-        lambda_max,
-        "lambda_max",
-    )
+    b_val = _validate_positive_finite(b, "Paramètre d'impact b")
+    r_start_val = _validate_positive_finite(r_start, "r_start")
+    lambda_max_val = _validate_positive_finite(lambda_max, "lambda_max")
 
     r_plus = float(outer_horizon_radius(params))
-
-    if r_start <= r_plus:
+    if r_start_val <= r_plus:
         raise ValueError(
-            "Le rayon initial doit être situé à l'extérieur "
-            "de l'horizon externe."
+            f"r_start ({r_start_val:.4f}) doit être extérieur à l'horizon ({r_plus:.4f})."
         )
 
-    return b, r_start, lambda_max
+    return b_val, r_start_val, lambda_max_val
 
 
 def _validate_trajectory(
-    lambdas,
-    trajectory,
+    lambdas: Sequence[float] | np.ndarray,
+    trajectory: Sequence[Sequence[float]] | np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
-    Vérifie les dimensions et la finitude des résultats
-    du propagateur.
-
-    Effectue une copie explicite avant de désactiver l'écriture
-    afin de ne pas modifier les attributs des tableaux d'origine
-    du propagateur.
-
-    Convention attendue :
-
-        trajectory[:, 0:4] = coordonnées
-        trajectory[:, 4:8] = quadrivecteur d'onde
+    Vérifie les dimensions et la finitude des résultats du propagateur.
+    Garantit l'immutabilité des tableaux par copie explicite.
     """
-
-    lam = np.array(lambdas, dtype=float, copy=True)
-    states = np.array(trajectory, dtype=float, copy=True)
+    lam = np.array(lambdas, dtype=np.float64, copy=True)
+    states = np.array(trajectory, dtype=np.float64, copy=True)
 
     if lam.ndim != 1:
-        raise GeodesicError(
-            "Le paramètre affine doit être un tableau 1D."
-        )
+        raise GeodesicError("Le paramètre affine lambdas doit être un vecteur 1D.")
 
     if states.ndim != 2 or states.shape[1] != 8:
-        raise GeodesicError(
-            "La trajectoire doit avoir la forme (N, 8)."
-        )
+        raise GeodesicError("La trajectoire doit être un tableau 2D de forme (N, 8).")
 
     if states.shape[0] == 0:
-        raise GeodesicError(
-            "La trajectoire est vide."
-        )
+        raise GeodesicError("La trajectoire intégrée est vide.")
 
     if lam.size != states.shape[0]:
-        raise GeodesicError(
-            "Les dimensions de lambdas et trajectory diffèrent."
-        )
+        raise GeodesicError("Incohérence de dimension entre lambdas et trajectory.")
 
     if not np.all(np.isfinite(lam)):
-        raise GeodesicError(
-            "Le paramètre affine contient des valeurs non finies."
-        )
+        raise GeodesicError("lambdas contient des valeurs non finies.")
 
     if not np.all(np.isfinite(states)):
-        raise GeodesicError(
-            "La trajectoire contient des valeurs non finies."
-        )
+        raise GeodesicError("states contient des valeurs non finies.")
 
-    if np.any(np.diff(lam) < 0.0):
-        raise GeodesicError(
-            "Le paramètre affine n'est pas monotone."
-        )
+    if np.any(np.diff(lam) <= 0.0):
+        raise GeodesicError("Le paramètre affine n'est pas strictement croissant.")
 
-    # Verrouillage de la copie locale contre les mutations
     lam.flags.writeable = False
     states.flags.writeable = False
 
@@ -281,133 +236,194 @@ def _validate_trajectory(
 
 
 # ============================================================
-# AFFICHAGE
+# AUDIT PHYSIQUE DES INVARIANTS GÉODÉSIQUES
+# ============================================================
+
+def audit_equatorial_invariants(
+    params: KerrParameters,
+    trajectory: np.ndarray,
+    *,
+    tol_energy: float = 1e-4,
+    tol_lz: float = 1e-4,
+    tol_null: float = 1e-4,
+    tol_theta: float = 1e-6,
+) -> TrajectoryAudit:
+    """
+    Évalue point par point la conservation des intégrales premières
+    et de la condition de nullité le long de la trajectoire équatoriale.
+    """
+    M = float(params.M)
+    a = float(params.a)
+
+    r = trajectory[:, 1]
+    theta = trajectory[:, 2]
+    kt = trajectory[:, 4]
+    kr = trajectory[:, 5]
+    ktheta = trajectory[:, 6]
+    kphi = trajectory[:, 7]
+
+    delta = r**2 - 2.0 * M * r + a**2
+
+    # Composantes métriques équatoriales (theta = pi/2)
+    g_tt = -(1.0 - 2.0 * M / r)
+    g_tphi = -2.0 * M * a / r
+    g_phiphi = r**2 + a**2 + (2.0 * M * a**2 / r)
+    g_rr = r**2 / delta
+
+    # Invariants de Killing
+    # E = -k_t = -(g_tt k^t + g_tphi k^phi)
+    E_series = -(g_tt * kt + g_tphi * kphi)
+    # L_z = k_phi = g_tphi k^t + g_phiphi k^phi
+    Lz_series = g_tphi * kt + g_phiphi * kphi
+
+    E0 = E_series[0]
+    Lz0 = Lz_series[0]
+
+    drift_E = np.max(np.abs((E_series - E0) / E0))
+    drift_Lz = np.max(np.abs((Lz_series - Lz0) / Lz0)) if abs(Lz0) > 1e-12 else np.max(np.abs(Lz_series - Lz0))
+
+    # Contrainte de genre nul : g_uv k^u k^v = 0
+    norm_sq = g_tt * (kt**2) + 2.0 * g_tphi * kt * kphi + g_phiphi * (kphi**2) + g_rr * (kr**2)
+    scale = np.abs(g_tt) * (kt**2) + g_phiphi * (kphi**2) + g_rr * (kr**2)
+    null_residuals = np.abs(norm_sq) / np.maximum(scale, 1e-12)
+    max_null_drift = float(np.max(null_residuals))
+
+    # Écart au plan équatorial
+    max_theta_dev = float(np.max(np.abs(theta - (np.pi / 2.0))))
+    max_ktheta = float(np.max(np.abs(ktheta)))
+
+    r_min = float(np.min(r))
+    final_r = float(r[-1])
+    final_kr = float(kr[-1])
+
+    is_valid = bool(
+        drift_E <= tol_energy
+        and drift_Lz <= tol_lz
+        and max_null_drift <= tol_null
+        and max_theta_dev <= tol_theta
+    )
+
+    diagnostic = (
+        "Invariants conservés"
+        if is_valid
+        else f"Dérive détectée (dE={drift_E:.2e}, dLz={drift_Lz:.2e}, null={max_null_drift:.2e})"
+    )
+
+    return TrajectoryAudit(
+        max_energy_drift=float(drift_E),
+        max_lz_drift=float(drift_Lz),
+        max_null_constraint_drift=max_null_drift,
+        max_theta_deviation=max_theta_dev,
+        max_k_theta=max_ktheta,
+        r_min=r_min,
+        final_r=final_r,
+        final_kr=final_kr,
+        is_physically_valid=is_valid,
+        diagnostic_message=diagnostic,
+    )
+
+
+# ============================================================
+# AUDIT DU SEUIL CRITIQUE (b ≈ b_c)
+# ============================================================
+
+def audit_critical_threshold_behavior(
+    params: KerrParameters,
+    *,
+    r_start: float = 160.0,
+    lambda_max: float = 800.0,
+    relative_delta: float = 1e-3,
+) -> bool:
+    """
+    Vérifie la cohérence physique immédiate de part et d'autre du seuil critique b_c :
+      1. b = b_c * (1 - eps) : capture sous-critique (pénétration vers l'horizon sans point tournant sortant).
+      2. b = b_c * (1 + eps) : diffusion sur-critique avec point tournant proche de r_ph.
+    """
+    b_c = critical_impact_parameter(params, prograde=True)
+    r_ph = photon_sphere_radius(params, prograde=True)
+    r_plus = float(outer_horizon_radius(params))
+
+    print(f"  Audit de cohérence au seuil critique : b_c = {b_c:.6f} M, r_ph = {r_ph:.6f} M")
+
+    # 1. Cas sous-critique
+    b_sub = b_c * (1.0 - relative_delta)
+    sub_ok = False
+    try:
+        ray_sub = make_ray_from_impact_parameter(params, b_sub, r_start=r_start)
+        _, traj_sub = integrate_null_geodesic(params, ray_sub, lambda_max=lambda_max, max_step=0.4)
+        _, traj_sub = _validate_trajectory(_, traj_sub)
+        r_final_sub = traj_sub[-1, 1]
+        kr_final_sub = traj_sub[-1, 5]
+
+        # La trajectoire doit être en absorption vers l'horizon
+        sub_ok = (r_final_sub < r_ph) and (kr_final_sub < 0.0 or r_final_sub <= r_plus + 0.1 * params.M)
+        print(f"    - Sous-critique (b = {b_sub:.6f}) : r_final = {r_final_sub:.4f} M (kr_final = {kr_final_sub:+.2e}) -> {'CAPTURE CONFIRMÉE' if sub_ok else 'ANOMALIE'}")
+    except Exception as exc:
+        print(f"    - Sous-critique (b = {b_sub:.6f}) : ÉCHEC TECHNIQUE ({exc})")
+
+    # 2. Cas sur-critique
+    b_sup = b_c * (1.0 + relative_delta)
+    sup_ok = False
+    try:
+        ray_sup = make_ray_from_impact_parameter(params, b_sup, r_start=r_start)
+        _, traj_sup = integrate_null_geodesic(params, ray_sup, lambda_max=lambda_max, max_step=0.4)
+        _, traj_sup = _validate_trajectory(_, traj_sup)
+        r_min_sup = np.min(traj_sup[:, 1])
+        kr_final_sup = traj_sup[-1, 5]
+
+        # Le rayon doit rebondir légèrement au-dessus de r_ph et repartir vers l'extérieur
+        sup_ok = (r_min_sup > r_plus) and (abs(r_min_sup - r_ph) / r_ph < 0.15) and (kr_final_sup > 0.0)
+        print(f"    - Sur-critique  (b = {b_sup:.6f}) : r_min = {r_min_sup:.4f} M (r_ph = {r_ph:.4f} M, kr_final = {kr_final_sup:+.2e}) -> {'DIFFUSION CONFIRMÉE' if sup_ok else 'ANOMALIE'}")
+    except Exception as exc:
+        print(f"    - Sur-critique  (b = {b_sup:.6f}) : ÉCHEC TECHNIQUE ({exc})")
+
+    print()
+    return sub_ok and sup_ok
+
+
+# ============================================================
+# AFFICHAGE ET EXÉCUTION DES BACS D'ESSAI
 # ============================================================
 
 def print_header(params: KerrParameters) -> None:
-    """Affiche les paramètres de la géométrie étudiée."""
-
+    """Affiche les propriétés physiques de l'espace-temps testé."""
     _validate_parameters(params)
 
-    r_plus = float(
-        outer_horizon_radius(params)
-    )
-
+    r_plus = float(outer_horizon_radius(params))
+    r_ph = photon_sphere_radius(params, prograde=True)
     b_crit = critical_impact_parameter(params, prograde=True)
 
-    print("=" * 76)
-    print("  KERR NEUTRON OBSERVATORY — Lentille gravitationnelle")
-    print("=" * 76)
-
+    print("=" * 80)
+    print("  KERR NEUTRON OBSERVATORY — Lentille gravitationnelle & Audit physique")
+    print("=" * 80)
     print(f"  Masse M              = {params.M:.6f}")
     print(f"  Spin a               = {params.a:.6f}")
-    print(
-        f"  chi = a/M            = "
-        f"{params.dimensionless_spin:.6f}"
-    )
-    print(f"  Horizon r+           = {r_plus:.8f}")
-    print(
-        f"  Seuil critique b_c   = {b_crit:.8f} M "
-        f"(régime de capture si b < b_c)"
-    )
-
-    print("=" * 76)
+    print(f"  Spin chi = a/M       = {params.dimensionless_spin:.6f}")
+    print(f"  Horizon externe r+   = {r_plus:.8f} M")
+    print(f"  Sphère photons r_ph  = {r_ph:.8f} M")
+    print(f"  Seuil critique b_c   = {b_crit:.8f} M")
+    print("=" * 80)
     print()
 
 
-def _is_schwarzschild(
-    params: KerrParameters,
-) -> bool:
-    """Indique si le paramètre de rotation est nul."""
-
-    return float(params.a) == 0.0
-
-
-def _format_number(
-    value: float,
-    precision: int = 8,
-) -> str:
-    """Formate une valeur numérique finie."""
-
-    value = float(value)
-
-    if not np.isfinite(value):
-        return "—"
-
-    return f"{value:.{precision}f}"
-
-
-# ============================================================
-# TABLEAU DE DEFLEXION
-# ============================================================
-
 def run_deflection_table(
     params: KerrParameters,
-    impact_parameters: Sequence[float] | None = None,
+    impact_parameters: Sequence[float],
     *,
     r_start: float = 180.0,
     lambda_max: float = 1000.0,
 ) -> bool:
     """
-    Affiche les déflexions numériques pour une série
-    de paramètres d'impact.
-
-    Distingue explicitement :
-        - Le régime sous-critique (b < b_c) : capture théorique attendue ;
-        - Le régime diffusif (b > b_c) : déflexion asymptotique mesurable.
-
-    Retourne True si toutes les trajectoires ont un comportement
-    conforme à leur régime théorique.
+    Exécute le tableau de déflexion en partitionnant les régimes
+    et en vérifiant la compatibilité physique.
     """
-
     _validate_parameters(params)
-
-    r_start = _validate_positive_finite(
-        r_start,
-        "r_start",
-    )
-
-    lambda_max = _validate_positive_finite(
-        lambda_max,
-        "lambda_max",
-    )
+    r_start = _validate_positive_finite(r_start, "r_start")
+    lambda_max = _validate_positive_finite(lambda_max, "lambda_max")
 
     b_crit = critical_impact_parameter(params, prograde=True)
+    is_schw = (float(params.a) == 0.0)
     all_conforming = True
-
-    if impact_parameters is None:
-        if _is_schwarzschild(params):
-            # Pour Schwarzschild, b_c ≈ 5.196 M.
-            # 4.5 et 5.0 sont sous-critiques (capture).
-            impact_parameters = (
-                4.5,
-                5.0,
-                5.5,
-                6.0,
-                8.0,
-                10.0,
-                12.0,
-                15.0,
-                20.0,
-                30.0,
-                50.0,
-            )
-        else:
-            # Pour Kerr a=0.8 M prograde, b_c ≈ 2.913 M.
-            impact_parameters = (
-                2.5,
-                3.5,
-                4.5,
-                5.0,
-                6.0,
-                8.0,
-                10.0,
-                12.0,
-                15.0,
-                20.0,
-                30.0,
-                50.0,
-            )
 
     print(
         f"{'b':>8}  "
@@ -417,232 +433,92 @@ def run_deflection_table(
         f"{'ref. faible':>14}  "
         f"{'statut':>16}"
     )
-
     print("-" * 92)
 
-    for impact_parameter in impact_parameters:
-
-        b_text = f"{impact_parameter}"
-        is_subcritical = False
-
+    for b_raw in impact_parameters:
         try:
-            b = _validate_positive_finite(
-                impact_parameter,
-                "paramètre d'impact",
-            )
-
-            b, _, _ = _validate_ray_parameters(
-                params,
-                b,
-                r_start,
-                lambda_max,
-            )
-
-            b_text = f"{b:8.2f}"
+            b = _validate_positive_finite(b_raw, "paramètre d'impact")
+            b, _, _ = _validate_ray_parameters(params, b, r_start, lambda_max)
             is_subcritical = (b < b_crit)
             regime_prevu = "capture (b<bc)" if is_subcritical else "diffusion"
 
-            delta = float(
-                compute_deflection(
-                    params,
-                    b,
-                    r_start=r_start,
-                    lambda_max=lambda_max,
-                )
-            )
+            delta = float(compute_deflection(params, b, r_start=r_start, lambda_max=lambda_max))
 
             if not np.isfinite(delta):
-                raise GeodesicError(
-                    "La déflexion calculée n'est pas finie."
-                )
+                raise GeodesicError("Déflexion retournée non finie.")
 
             if is_subcritical:
-                # Une déflexion finie mesurée pour un rayon sous-critique est anormale
-                statut_text = "ANOMALIE (non cap)"
+                statut_text = "ANOMALIE (diff)"
                 all_conforming = False
             else:
                 statut_text = "OK"
 
-            if _is_schwarzschild(params):
-                reference = float(
-                    weak_field_deflection(
-                        params.M,
-                        b,
-                    )
-                )
-
-                if not np.isfinite(reference):
-                    raise GeodesicError(
-                        "La référence faible champ n'est pas finie."
-                    )
-
-                reference_text = f"{reference:14.8f}"
-
-            else:
-                reference = float(
-                    weak_field_kerr_deflection(
-                        params.M,
-                        params.a,
-                        b,
-                        prograde=True,
-                    )
-                )
-                reference_text = f"{reference:14.8f}"
+            ref = (
+                float(weak_field_deflection(params.M, b))
+                if is_schw
+                else float(weak_field_kerr_deflection(params.M, params.a, b, prograde=True))
+            )
 
             print(
-                f"{b_text}  "
+                f"{b:8.2f}  "
                 f"{regime_prevu:>14}  "
                 f"{delta:18.8f}  "
                 f"{np.degrees(delta):16.6f}  "
-                f"{reference_text}  "
+                f"{ref:14.8f}  "
                 f"{statut_text:>16}"
             )
 
-        except (
-            GeodesicError,
-            ValueError,
-            TypeError,
-            OverflowError,
-            FloatingPointError,
-        ) as exc:
+        except (GeodesicError, ValueError, TypeError, OverflowError, FloatingPointError) as exc:
+            b_val = float(b_raw)
+            is_sub = (b_val < b_crit)
+            regime_prevu = "capture (b<bc)" if is_sub else "diffusion"
 
-            try:
-                b_value = float(impact_parameter)
-
-                if np.isfinite(b_value):
-                    b_text = f"{b_value:8.2f}"
-                    is_subcritical = (b_value < b_crit)
-                    regime_prevu = "capture (b<bc)" if is_subcritical else "diffusion"
-                else:
-                    b_text = f"{'INVALIDE':>8}"
-                    regime_prevu = f"{'inconnu':>14}"
-
-            except (
-                ValueError,
-                TypeError,
-                OverflowError,
-            ):
-                b_text = f"{'INVALIDE':>8}"
-                regime_prevu = f"{'inconnu':>14}"
-
-            if is_subcritical:
-                # Pour un rayon sous-critique, l'absence de déflexion est le résultat attendu
+            if is_sub:
                 statut_text = "ATTENDU (capt.)"
             else:
                 statut_text = "ÉCHEC NUM."
                 all_conforming = False
 
             print(
-                f"{b_text}  "
+                f"{b_val:8.2f}  "
                 f"{regime_prevu:>14}  "
                 f"{'—':>18}  "
                 f"{'—':>16}  "
                 f"{'—':>14}  "
                 f"{statut_text:>16}"
             )
-
-            print(
-                f"           diagnostic : {exc}"
-            )
+            print(f"           diagnostic : {exc}")
 
     print()
     return all_conforming
 
 
-# ============================================================
-# RAYON UNIQUE
-# ============================================================
-
-def run_single_ray_info(
+def run_single_ray_audit(
     params: KerrParameters,
     *,
-    b: float = 10.0,
+    b: float,
     r_start: float = 150.0,
     lambda_max: float = 600.0,
 ) -> bool:
     """
-    Affiche les informations détaillées d'un rayon.
-
-    L'intégration de diagnostic et la mesure de déflexion
-    sont deux opérations distinctes.
-
-    compute_deflection() effectue sa propre intégration.
-
-    Retourne True si l'intégration et la mesure sont conformes.
+    Intègre un rayon unique et réalise l'audit d'intégrité de ses invariants.
     """
-
     try:
-        b, r_start, lambda_max = _validate_ray_parameters(
-            params,
-            b,
-            r_start,
-            lambda_max,
-        )
-
+        b, r_start, lambda_max = _validate_ray_parameters(params, b, r_start, lambda_max)
     except (ValueError, TypeError) as exc:
-        print(
-            f"Paramètres du rayon invalides : {exc}"
-        )
-        print()
+        print(f"Paramètres invalides : {exc}\n")
         return False
 
     b_crit = critical_impact_parameter(params, prograde=True)
     r_plus = float(outer_horizon_radius(params))
 
-    print(
-        f"--- Rayon unique : b = {b:g} M "
-        f"(seuil critique b_c = {b_crit:.4f} M), "
-        f"r_start = {r_start:g} M ---"
-    )
-
-    # --------------------------------------------------------
-    # Construction du rayon
-    # --------------------------------------------------------
+    print(f"--- Rayon individuel : b = {b:.2f} M (b_c = {b_crit:.4f} M), r_start = {r_start:.2f} M ---")
 
     try:
-        ray = make_ray_from_impact_parameter(
-            params,
-            b,
-            r_start=r_start,
-        )
-
-    except (
-        GeodesicError,
-        ValueError,
-        TypeError,
-        OverflowError,
-    ) as exc:
-
-        print(
-            f"  Construction impossible : {exc}"
-        )
-        print()
+        ray = make_ray_from_impact_parameter(params, b, r_start=r_start)
+    except Exception as exc:
+        print(f"  Erreur de construction du rayon : {exc}\n")
         return False
-
-    print(
-        f"  Position initiale : "
-        f"r = {ray.position[1]:.6f}, "
-        f"theta = {ray.position[2]:.6f}"
-    )
-
-    print(
-        f"  k^r initial       : "
-        f"{ray.wave_vector[1]:.8e}"
-    )
-
-    print(
-        f"  k^t initial       : "
-        f"{ray.wave_vector[0]:.8e}"
-    )
-
-    print(
-        f"  k^phi initial     : "
-        f"{ray.wave_vector[3]:.8e}"
-    )
-
-    # --------------------------------------------------------
-    # Intégration de diagnostic
-    # --------------------------------------------------------
 
     try:
         lambdas, trajectory = integrate_null_geodesic(
@@ -650,282 +526,103 @@ def run_single_ray_info(
             ray,
             lambda_max=lambda_max,
             max_step=0.4,
-            rtol=1e-8,
-            atol=1e-8,
+            rtol=1e-9,
+            atol=1e-9,
         )
-
-        lambdas, trajectory = _validate_trajectory(
-            lambdas,
-            trajectory,
-        )
-
-    except (
-        GeodesicError,
-        ValueError,
-        TypeError,
-        OverflowError,
-        FloatingPointError,
-    ) as exc:
-
-        print(
-            f"  Échec d'intégration : {exc}"
-        )
-        print()
+        lambdas, trajectory = _validate_trajectory(lambdas, trajectory)
+    except Exception as exc:
+        print(f"  Échec d'intégration géodésique : {exc}\n")
         return False
 
-    final_state = trajectory[-1]
-    r_series = trajectory[:, 1]
-    min_idx = int(np.argmin(r_series))
-    r_min = float(r_series[min_idx])
-    final_r = float(final_state[1])
-    final_kr = float(final_state[5])
+    audit = audit_equatorial_invariants(params, trajectory)
 
-    # Seuil de proximité de l'horizon
-    epsilon_horizon = 1e-3 * float(params.M)
+    print("  Diagnostic de trajectoire :")
+    print(f"    - Points intégrés          : {len(lambdas)}")
+    print(f"    - λ terminal               : {lambdas[-1]:.6f}")
+    print(f"    - r minimum (périastre)    : {audit.r_min:.6f} M")
+    print(f"    - r terminal               : {audit.final_r:.6f} M")
+    print(f"    - k^r terminal             : {audit.final_kr:+.6e}")
 
-    print()
-    print("  Résultat de l'intégration de diagnostic")
-    print("  ---------------------------------------")
-
-    print(
-        f"  Points intégrés   : {len(lambdas)}"
-    )
-
-    print(
-        f"  lambda final      : "
-        f"{lambdas[-1]:.8f}"
-    )
-
-    print(
-        f"  r minimum atteint : "
-        f"{r_min:.8f} (à lambda = {lambdas[min_idx]:.4f})"
-    )
-
-    print(
-        f"  r final           : "
-        f"{final_r:.8f}"
-    )
-
-    print(
-        f"  theta final       : "
-        f"{final_state[2]:.8f}"
-    )
-
-    print(
-        f"  phi final         : "
-        f"{final_state[3]:.8f}"
-    )
-
-    print(
-        f"  k^r final         : "
-        f"{final_kr:.8e}"
-    )
-
-    # Diagnostic physique rigoureux de l'état terminal
-    if final_r <= (r_plus + epsilon_horizon):
-        print("  Direction finale  : horizon atteint (capture confirmée)")
-    elif final_kr > 0.0:
-        print("  Direction finale  : sortante (rayon diffusé)")
-    elif final_kr < 0.0:
-        print(
-            "  Direction finale  : encore entrante "
-            "(intégration arrêtée à lambda_max avant point tournant ou horizon)"
-        )
+    # Qualification dynamique de l'état terminal
+    if audit.final_r <= (r_plus + 1e-3 * params.M):
+        dir_text = "horizon atteint (capture confirmée)"
+    elif audit.final_kr > 0.0:
+        dir_text = "sortante (diffusion asymptotique)"
+    elif audit.final_kr < 0.0:
+        dir_text = "encore entrante (interrompue à λ_max avant point tournant ou horizon)"
     else:
-        print("  Direction finale  : point tournant radial immédiat (k^r = 0)")
+        dir_text = "point tournant radial immédiat"
+    print(f"    - Direction terminale      : {dir_text}")
 
-    # --------------------------------------------------------
-    # Mesure indépendante de déflexion
-    # --------------------------------------------------------
+    print("  Audit physique des invariants :")
+    print(f"    - Dérive max. énergie E    : {audit.max_energy_drift:.3e} (seuil: 1e-4)")
+    print(f"    - Dérive max. moment L_z   : {audit.max_lz_drift:.3e} (seuil: 1e-4)")
+    print(f"    - Résidu contrainte nulle  : {audit.max_null_constraint_drift:.3e} (seuil: 1e-4)")
+    print(f"    - Déviation plan équat.    : {audit.max_theta_deviation:.3e} rad (seuil: 1e-6)")
+    print(f"    - Statut des invariants    : {'VALIDÉ' if audit.is_physically_valid else 'NON CONFORME'}")
+
+    # Mesure de déflexion si sur-critique
+    deflection_conforming = True
+    if b > b_crit:
+        try:
+            delta = float(compute_deflection(params, b, r_start=r_start, lambda_max=lambda_max))
+            ref = (
+                float(weak_field_deflection(params.M, b))
+                if float(params.a) == 0.0
+                else float(weak_field_kerr_deflection(params.M, params.a, b, prograde=True))
+            )
+            print("  Mesure de déflexion :")
+            print(f"    - δ numérique              : {delta:.10f} rad ({np.degrees(delta):.6f}°)")
+            print(f"    - δ champ faible réf.      : {ref:.10f} rad")
+            print(f"    - Écart numérique          : {delta - ref:+.6e} rad")
+        except Exception as exc:
+            print(f"    - Échec mesure déflexion   : {exc}")
+            deflection_conforming = False
+    else:
+        print("  Mesure de déflexion omise    : rayon en régime de capture (b < b_c)")
 
     print()
-    print("  Mesure indépendante de déflexion")
-    print("  --------------------------------")
-
-    ray_conforming = True
-
-    if b < b_crit:
-        print(
-            "  Mesure omise : rayon sous-critique (b < b_c), "
-            "régime physique de capture asymptotique."
-        )
-        print()
-        return True
-
-    try:
-        delta = float(
-            compute_deflection(
-                params,
-                b,
-                r_start=r_start,
-                lambda_max=lambda_max,
-            )
-        )
-
-        if not np.isfinite(delta):
-            raise GeodesicError(
-                "La déflexion n'est pas finie."
-            )
-
-        print(
-            f"  Déflexion numérique : "
-            f"{delta:.10f} rad"
-        )
-
-        print(
-            f"  Déflexion numérique : "
-            f"{np.degrees(delta):.8f} degrés"
-        )
-
-        if _is_schwarzschild(params):
-
-            reference = float(
-                weak_field_deflection(
-                    params.M,
-                    b,
-                )
-            )
-
-            if not np.isfinite(reference):
-                raise GeodesicError(
-                    "Référence faible champ non finie."
-                )
-
-            print(
-                f"  Référence faible    : "
-                f"{reference:.10f} rad"
-            )
-
-            print(
-                f"  Écart numérique     : "
-                f"{delta - reference:+.8e} rad"
-            )
-
-        else:
-            reference = float(
-                weak_field_kerr_deflection(
-                    params.M,
-                    params.a,
-                    b,
-                    prograde=True,
-                )
-            )
-
-            print(
-                f"  Référence faible    : "
-                f"{reference:.10f} rad (1er ordre prograde)"
-            )
-
-            print(
-                f"  Écart numérique     : "
-                f"{delta - reference:+.8e} rad"
-            )
-
-    except (
-        GeodesicError,
-        ValueError,
-        TypeError,
-        OverflowError,
-        FloatingPointError,
-    ) as exc:
-
-        print(
-            f"  Mesure indisponible : {exc}"
-        )
-        ray_conforming = False
-
-    print()
-    return ray_conforming
+    return audit.is_physically_valid and deflection_conforming
 
 
 # ============================================================
-# EXPÉRIENCES
+# PROTOCOLES EXPÉRIMENTAUX
 # ============================================================
 
 def run_schwarzschild_experiment() -> bool:
-    """
-    Expérience de référence Schwarzschild : a = 0.
-
-    Comprend des paramètres d'impact sous-critiques
-    (4.5 et 5.0 sous b_c ≈ 5.196 M) et sur-critiques.
-    """
-
-    params = KerrParameters(
-        M=1.0,
-        a=0.0,
-    )
-
+    """Protocole complet Schwarzschild : a = 0."""
+    params = KerrParameters(M=1.0, a=0.0)
     print_header(params)
 
-    table_ok = run_deflection_table(
-        params,
-        impact_parameters=(
-            4.5,
-            5.0,
-            5.5,
-            6.0,
-            8.0,
-            10.0,
-            12.0,
-            15.0,
-            20.0,
-            30.0,
-            50.0,
-        ),
-        r_start=180.0,
-        lambda_max=1000.0,
-    )
+    # 1. Audit du seuil critique analytique b_c = 3*sqrt(3)*M ≈ 5.196 M
+    crit_ok = audit_critical_threshold_behavior(params)
 
-    ray_ok = run_single_ray_info(
-        params,
-        b=12.0,
-        r_start=150.0,
-        lambda_max=600.0,
-    )
+    # 2. Tableau de déflexion
+    impacts = (4.5, 5.0, 5.5, 6.0, 8.0, 10.0, 12.0, 15.0, 20.0, 30.0, 50.0)
+    table_ok = run_deflection_table(params, impacts, r_start=180.0, lambda_max=1000.0)
 
-    return table_ok and ray_ok
+    # 3. Audit individuel d'invariants
+    ray_ok = run_single_ray_audit(params, b=12.0, r_start=150.0, lambda_max=600.0)
+
+    return crit_ok and table_ok and ray_ok
 
 
 def run_kerr_experiment() -> bool:
-    """
-    Expérience Kerr avec rotation a = 0.8 M.
-
-    Comprend un cas sous-critique (2.5 sous b_c ≈ 2.913 M)
-    et une série sur-critique.
-    """
-
-    params = KerrParameters(
-        M=1.0,
-        a=0.8,
-    )
-
+    """Protocole complet Kerr en rotation prograde : a = 0.8 M."""
+    params = KerrParameters(M=1.0, a=0.8)
     print_header(params)
 
-    table_ok = run_deflection_table(
-        params,
-        impact_parameters=(
-            2.5,
-            3.2,
-            4.0,
-            5.0,
-            6.0,
-            8.0,
-            10.0,
-            15.0,
-            25.0,
-        ),
-        r_start=160.0,
-        lambda_max=1000.0,
-    )
+    # 1. Audit du seuil critique analytique b_c ≈ 2.913 M
+    crit_ok = audit_critical_threshold_behavior(params)
 
-    ray_ok = run_single_ray_info(
-        params,
-        b=10.0,
-        r_start=150.0,
-        lambda_max=600.0,
-    )
+    # 2. Tableau de déflexion
+    impacts = (2.5, 3.2, 4.0, 5.0, 6.0, 8.0, 10.0, 15.0, 25.0)
+    table_ok = run_deflection_table(params, impacts, r_start=160.0, lambda_max=1000.0)
 
-    return table_ok and ray_ok
+    # 3. Audit individuel d'invariants
+    ray_ok = run_single_ray_audit(params, b=10.0, r_start=150.0, lambda_max=600.0)
+
+    return crit_ok and table_ok and ray_ok
 
 
 # ============================================================
@@ -933,46 +630,39 @@ def run_kerr_experiment() -> bool:
 # ============================================================
 
 def main() -> None:
-    """Point d'entrée du banc d'essai avec bilan explicite."""
-
+    """Point d'entrée du banc d'essai avec audit complet et verdict dissocié."""
     print()
-    print("=" * 76)
+    print("=" * 80)
     print("  KERR NEUTRON OBSERVATORY")
-    print("  Banc d'essai — géodésiques nulles équatoriales")
-    print("=" * 76)
+    print("  Banc d'essai et validation physique des géodésiques nulles")
+    print("=" * 80)
     print()
 
-    print("=== 1. Référence Schwarzschild ===")
+    print("=== 1. Expérience Schwarzschild (a = 0) ===")
     print()
-    schwarzschild_ok = run_schwarzschild_experiment()
+    schw_passed = run_schwarzschild_experiment()
 
-    print("=== 2. Kerr en rotation ===")
+    print("=== 2. Expérience Kerr (a = 0.8 M) ===")
     print()
-    kerr_ok = run_kerr_experiment()
+    kerr_passed = run_kerr_experiment()
 
-    all_conforming = schwarzschild_ok and kerr_ok
+    all_passed = schw_passed and kerr_passed
 
-    print("=" * 76)
-    print("  BILAN DU BANC D'ESSAI")
-    print("=" * 76)
-    print(
-        f"  Schwarzschild (a = 0)  : "
-        f"{'CONFORME' if schwarzschild_ok else 'ANOMALIE'}"
-    )
-    print(
-        f"  Kerr (a = 0.8 M)       : "
-        f"{'CONFORME' if kerr_ok else 'ANOMALIE'}"
-    )
-    print("-" * 76)
+    print("=" * 80)
+    print("  BILAN D'AUDIT PHYSIQUE ET OPÉRATIONNEL")
+    print("=" * 80)
+    print(f"  - Cas Schwarzschild (a = 0) : {'CONFORME AUX CRITÈRES' if schw_passed else 'NON CONFORME'}")
+    print(f"  - Cas Kerr (a = 0.8 M)      : {'CONFORME AUX CRITÈRES' if kerr_passed else 'NON CONFORME'}")
+    print("-" * 80)
 
-    if all_conforming:
-        print("  Verdict : Exécution terminée — Validation physique réussie.")
-        print("=" * 76)
+    if all_passed:
+        print("  VERDICT : Exécution terminée — Validation physique réussie sous tolérances.")
+        print("=" * 80)
         print()
         sys.exit(0)
     else:
-        print("  Verdict : Exécution terminée — Anomalies détectées.")
-        print("=" * 76)
+        print("  VERDICT : Exécution terminée — Échec des critères physiques d'audit.")
+        print("=" * 80)
         print()
         sys.exit(1)
 
