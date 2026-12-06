@@ -1,3 +1,4 @@
+
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
@@ -21,8 +22,7 @@ Ce module calcule :
 
 LIMITES
 -------
-Ce module constitue une approximation newtonienne.
-Il ne décrit pas :
+Approximation newtonienne. Ce module ne décrit pas :
     - la précession relativiste ;
     - les corrections post-newtoniennes ;
     - la dynamique proche de l'ISCO ;
@@ -35,6 +35,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 
+from kno.units import (
+    UnitsError,
+    solar_masses_to_geometric_mass as _solar_mass_conversion,
+    frequency_geometric_to_hz as _frequency_conversion,
+)
+
 
 class OrbitalDynamicsError(ValueError):
     """Erreur de paramètres orbitaux."""
@@ -42,20 +48,7 @@ class OrbitalDynamicsError(ValueError):
 
 @dataclass(frozen=True)
 class BinaryParameters:
-    """
-    Paramètres d'un système binaire circulaire.
-
-    mass_1, mass_2 :
-        Masses en unités géométriques.
-
-    separation :
-        Distance entre les centres de masse,
-        en unités géométriques.
-
-    eccentricity :
-        Excentricité orbitale.
-        Le modèle énergétique présenté ici suppose e = 0.
-    """
+    """Paramètres d'un système binaire circulaire."""
 
     mass_1: float
     mass_2: float
@@ -70,7 +63,14 @@ class BinaryParameters:
             self.eccentricity,
         )
 
-        if not all(math.isfinite(value) for value in values):
+        try:
+            finite = all(math.isfinite(value) for value in values)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise OrbitalDynamicsError(
+                "Les paramètres doivent être numériques et finis."
+            ) from exc
+
+        if not finite:
             raise OrbitalDynamicsError(
                 "Les paramètres doivent être finis."
             )
@@ -93,9 +93,7 @@ class BinaryParameters:
 
 @dataclass(frozen=True)
 class NewtonianBinaryModel:
-    """
-    Grandeurs orbitales d'un système binaire newtonien.
-    """
+    """Grandeurs orbitales d'un système binaire newtonien."""
 
     parameters: BinaryParameters
 
@@ -104,16 +102,12 @@ class NewtonianBinaryModel:
 
     @property
     def total_mass(self) -> float:
-        return (
-            self.parameters.mass_1
-            + self.parameters.mass_2
-        )
+        return self.parameters.mass_1 + self.parameters.mass_2
 
     @property
     def reduced_mass(self) -> float:
         m1 = self.parameters.mass_1
         m2 = self.parameters.mass_2
-
         return m1 * m2 / (m1 + m2)
 
     @property
@@ -123,23 +117,13 @@ class NewtonianBinaryModel:
     @property
     def mass_ratio(self) -> float:
         """Rapport q = m2/m1."""
-        return (
-            self.parameters.mass_2
-            / self.parameters.mass_1
-        )
+        return self.parameters.mass_2 / self.parameters.mass_1
 
     @property
     def orbital_angular_frequency(self) -> float:
-        """
-        Fréquence angulaire képlérienne :
-
-            Omega² = M/a³
-
-        Pour une orbite circulaire newtonienne.
-        """
+        """Fréquence angulaire képlérienne : Omega² = M/a³."""
         return math.sqrt(
-            self.total_mass
-            / self.parameters.separation**3
+            self.total_mass / self.parameters.separation**3
         )
 
     @property
@@ -149,57 +133,34 @@ class NewtonianBinaryModel:
 
     @property
     def gravitational_wave_frequency(self) -> float:
-        """
-        Fréquence dominante quadrupolaire :
-
-            f_GW = 2 f_orbit
-        """
+        """Fréquence dominante quadrupolaire : f_GW = 2 f_orbit."""
         return 2.0 * self.orbital_frequency
 
     @property
     def relative_orbital_velocity(self) -> float:
-        """
-        Vitesse relative caractéristique :
-
-            v = sqrt(M/a)
-        """
+        """Vitesse relative caractéristique : v = sqrt(M/a)."""
         return math.sqrt(
             self.total_mass / self.parameters.separation
         )
 
     @property
     def orbital_period(self) -> float:
-        return (
-            2.0 * math.pi
-            / self.orbital_angular_frequency
-        )
+        return 2.0 * math.pi / self.orbital_angular_frequency
 
     @property
     def newtonian_binding_energy(self) -> float:
-        """
-        Énergie orbitale d'une orbite circulaire :
-
-            E = -m1*m2/(2a)
-        """
+        """Énergie orbitale circulaire : E = -m1*m2/(2a)."""
         return -(
-            self.parameters.mass_1
-            * self.parameters.mass_2
-        ) / (
-            2.0 * self.parameters.separation
-        )
+            self.parameters.mass_1 * self.parameters.mass_2
+        ) / (2.0 * self.parameters.separation)
 
     @property
     def orbital_angular_momentum(self) -> float:
-        """
-        Moment cinétique orbital :
-
-            L = mu sqrt(M a)
-        """
+        """Moment cinétique orbital : L = mu sqrt(M a)."""
         return (
             self.reduced_mass
             * math.sqrt(
-                self.total_mass
-                * self.parameters.separation
+                self.total_mass * self.parameters.separation
             )
         )
 
@@ -217,14 +178,11 @@ class NewtonianBinaryModel:
             * (1.0 + self.parameters.eccentricity)
         )
 
-    def centre_of_mass_positions(
-        self,
-    ) -> tuple[float, float]:
+    def centre_of_mass_positions(self) -> tuple[float, float]:
         """
-        Distances des deux corps au barycentre :
-
-            r1 = a m2/M
-            r2 = a m1/M
+        Distances au barycentre :
+            r1 = a*m2/M
+            r2 = a*m1/M
 
         Retourne (r1, r2).
         """
@@ -233,10 +191,7 @@ class NewtonianBinaryModel:
         m2 = self.parameters.mass_2
         total = self.total_mass
 
-        return (
-            a * m2 / total,
-            a * m1 / total,
-        )
+        return a * m2 / total, a * m1 / total
 
     def summary(self) -> dict[str, float]:
         return {
@@ -267,23 +222,13 @@ def solar_masses_to_geometric_mass(
     mass_solar: float,
 ) -> float:
     """
-    Conversion M_solaire -> kilomètres géométriques.
-
-    G M_solaire / c² ≈ 1.4766 km.
+    Convertit une masse solaire en masse géométrique exprimée en km.
+    La conversion physique est centralisée dans kno.units.
     """
-    if not math.isfinite(mass_solar) or mass_solar <= 0.0:
-        raise OrbitalDynamicsError(
-            "La masse solaire doit être positive et finie."
-        )
-
-    G = 6.67430e-11
-    c = 299792458.0
-    solar_mass_kg = 1.98847e30
-
-    return (
-        G * mass_solar * solar_mass_kg
-        / c**2 / 1000.0
-    )
+    try:
+        return _solar_mass_conversion(mass_solar)
+    except UnitsError as exc:
+        raise OrbitalDynamicsError(str(exc)) from exc
 
 
 def frequency_geometric_to_hz(
@@ -292,19 +237,29 @@ def frequency_geometric_to_hz(
     """
     Convertit une fréquence géométrique km^-1 en Hz.
 
-    En unités géométriques :
-        fréquence physique = fréquence_geo * c
-
-    La conversion km^-1 -> m^-1 introduit un facteur 1000.
+    Préserve le comportement historique :
+    les fréquences finies négatives et nulles sont acceptées.
     """
-    if not math.isfinite(frequency_geo):
+    try:
+        value = float(frequency_geo)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise OrbitalDynamicsError(
+            "La fréquence doit être finie."
+        ) from exc
+
+    if not math.isfinite(value):
         raise OrbitalDynamicsError(
             "La fréquence doit être finie."
         )
 
-    c = 299792458.0
+    if value == 0.0:
+        return 0.0
 
-    return frequency_geo * c / 1000.0
+    try:
+        converted = _frequency_conversion(abs(value))
+        return math.copysign(converted, value)
+    except UnitsError as exc:
+        raise OrbitalDynamicsError(str(exc)) from exc
 
 
 def create_binary_from_solar_units(
@@ -317,7 +272,6 @@ def create_binary_from_solar_units(
     Construit un système binaire à partir de masses solaires
     et d'une séparation en kilomètres.
     """
-
     parameters = BinaryParameters(
         mass_1=solar_masses_to_geometric_mass(mass_1_solar),
         mass_2=solar_masses_to_geometric_mass(mass_2_solar),
@@ -329,9 +283,7 @@ def create_binary_from_solar_units(
 
 
 def self_test() -> None:
-    """
-    Tests analytiques élémentaires.
-    """
+    """Tests analytiques élémentaires."""
 
     binary = create_binary_from_solar_units(
         mass_1_solar=10.0,
@@ -341,14 +293,14 @@ def self_test() -> None:
 
     assert binary.total_mass > 0.0
     assert binary.reduced_mass > 0.0
-
     assert 0.0 < binary.symmetric_mass_ratio <= 0.25
-
     assert binary.orbital_angular_frequency > 0.0
     assert binary.orbital_period > 0.0
 
-    assert binary.gravitational_wave_frequency == (
-        2.0 * binary.orbital_frequency
+    assert math.isclose(
+        binary.gravitational_wave_frequency,
+        2.0 * binary.orbital_frequency,
+        rel_tol=1e-14,
     )
 
     assert binary.newtonian_binding_energy < 0.0
@@ -366,6 +318,10 @@ def self_test() -> None:
         binary.parameters.mass_2 * r2,
         rel_tol=1e-12,
     )
+
+    assert frequency_geometric_to_hz(0.0) == 0.0
+    assert frequency_geometric_to_hz(-1.0) < 0.0
+    assert frequency_geometric_to_hz(1.0) > 0.0
 
     print("orbital_dynamics.py : tests élémentaires réussis.")
 
