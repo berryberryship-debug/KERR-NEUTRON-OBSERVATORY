@@ -1,20 +1,33 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
 
 """
-Baseline Kerr experiment for KERR_NEUTRON_OBSERVATORY.
+baseline_kerr.py
+================
 
-The Kerr geometry is delegated to kno.spacetime.kerr_metric.
-This module retains the E0 experiment parameters, circular-orbit
-kinematics, four-velocity and normalization diagnostics.
+KERR_NEUTRON_OBSERVATORY
+Expérience E0 : banc cinématique de référence en géométrie de Kerr.
+
+Rôle
+----
+Définit la cinématique équatoriale circulaire des émetteurs, miroirs
+et observateurs dans la métrique de Kerr :
+    - Rayons des horizons et surface limite stationnaire (ergosurface) ;
+    - Vitesse angulaire géodésique Omega = dphi/dt ;
+    - Facteur de dilatation temporelle dtau/dt ;
+    - Quadrivitesse u^mu normalisée (u_mu u^mu = -1) ;
+    - Diagnostics de résidu et détection des régimes non temporels (sphère de photons).
 
 Conventions
 -----------
-- Geometrized units: G = c = 1.
-- Metric signature: (-, +, +, +).
-- Boyer-Lindquist coordinates: (t, r, theta, phi).
-- Black-hole mass M > 0.
-- Dimensionless spin: a_star = a / M, |a_star| <= 1.
-- Circular geodesics are equatorial.
-- Orbital stability is not enforced.
+- Unités géométrisées : G = c = 1.
+- Signature métrique  : (-, +, +, +).
+- Coordonnées         : Boyer-Lindquist (t, r, theta, phi).
+- Masse du trou noir  : M > 0.
+- Spin adimensionné   : a_star = a / M avec |a_star| <= 1.
+- Géodésiques circulaires : strictement équatoriales (theta = pi/2, u^theta = 0).
+- La stabilité orbitale (ISCO) n'est pas imposée, mais la condition
+  de genre temps (au-dessus de la sphère de photons) est strictement vérifiée.
 """
 
 from __future__ import annotations
@@ -32,36 +45,45 @@ from kno.spacetime.kerr_metric import (
 
 
 class BaselineKerrError(ValueError):
-    """Raised when baseline Kerr parameters or calculations are invalid."""
+    """Exception levée en cas de paramètre invalide ou d'échec cinématique dans Kerr."""
 
 
 def _finite_float(value: float, name: str) -> float:
-    """Convert a scalar to float and require a finite value."""
+    """Convertit un scalaire en flottant et exige une valeur finie."""
     try:
         result = float(value)
     except (TypeError, ValueError, OverflowError) as exc:
-        raise BaselineKerrError(f"{name} must be a finite number.") from exc
+        raise BaselineKerrError(f"{name} doit être un nombre fini.") from exc
 
     if not math.isfinite(result):
-        raise BaselineKerrError(f"{name} must be finite.")
+        raise BaselineKerrError(f"{name} doit être fini (non NaN, non Inf).")
 
     return result
 
 
 def _shared_parameters(mass: float, spin_parameter: float) -> KerrParameters:
-    """Build validated parameters using the shared Kerr implementation."""
-    mass_value = _finite_float(mass, "Mass")
-    spin_value = _finite_float(spin_parameter, "Spin parameter")
+    """Construit et valide l'objet KerrParameters via le module partagé."""
+    mass_value = _finite_float(mass, "Masse M")
+    spin_value = _finite_float(spin_parameter, "Paramètre de spin a")
 
     try:
         return KerrParameters(M=mass_value, a=spin_value)
     except (TypeError, ValueError, OverflowError) as exc:
-        raise BaselineKerrError(str(exc)) from exc
+        raise BaselineKerrError(f"Paramètres métriques invalides : {exc}") from exc
 
 
 @dataclass(frozen=True, slots=True)
 class KerrBaselineParameters:
-    """Physical parameters defining the baseline Kerr scenario."""
+    """
+    Paramètres physiques de l'expérience cinématique dans Kerr.
+
+    Attributs :
+        mass               : Masse M du trou noir (M > 0).
+        dimensionless_spin : Spin sans dimension chi = a / M (|chi| <= 1).
+        radius             : Rayon orbital circulaire r > 0.
+        prograde           : Sens orbital relatif au spin (+z).
+        theta              : Colatitude d'évaluation de l'ergosurface (défaut pi/2).
+    """
 
     mass: float
     dimensionless_spin: float
@@ -70,34 +92,34 @@ class KerrBaselineParameters:
     theta: float = math.pi / 2.0
 
     def __post_init__(self) -> None:
-        mass = _finite_float(self.mass, "Mass")
-        spin = _finite_float(self.dimensionless_spin, "Dimensionless spin")
-        radius = _finite_float(self.radius, "Radius")
-        theta = _finite_float(self.theta, "Polar angle theta")
+        mass = _finite_float(self.mass, "Masse M")
+        spin = _finite_float(self.dimensionless_spin, "Spin sans dimension chi")
+        radius = _finite_float(self.radius, "Rayon orbital r")
+        theta = _finite_float(self.theta, "Angle polaire theta")
 
         if mass <= 0.0:
             raise BaselineKerrError(
-                "Black-hole mass must be strictly positive."
+                "La masse du trou noir doit être strictement positive."
             )
 
         if abs(spin) > 1.0:
             raise BaselineKerrError(
-                "Dimensionless spin must belong to [-1, 1]."
+                "Le spin sans dimension chi = a/M doit appartenir à [-1, 1]."
             )
 
         if radius <= 0.0:
             raise BaselineKerrError(
-                "Radius must be strictly positive."
+                "Le rayon orbital doit être strictement positif."
             )
 
         if not 0.0 <= theta <= math.pi:
             raise BaselineKerrError(
-                "Polar angle theta must belong to [0, pi]."
+                "L'angle polaire theta doit appartenir à [0, pi]."
             )
 
         if not isinstance(self.prograde, bool):
             raise BaselineKerrError(
-                "prograde must be a boolean."
+                "Le paramètre prograde doit être un booléen."
             )
 
         object.__setattr__(self, "mass", mass)
@@ -108,7 +130,7 @@ class KerrBaselineParameters:
 
 @dataclass(frozen=True, slots=True)
 class KerrBaselineResult:
-    """Computed observables for the baseline Kerr scenario."""
+    """Observables et états calculés pour l'expérience cinématique de base."""
 
     mass: float
     spin_parameter: float
@@ -130,10 +152,8 @@ def horizon_radii(
     spin_parameter: float,
 ) -> tuple[float, float]:
     """
-    Return inner and outer Kerr horizon radii.
-
-    The public return order is (inner, outer).
-    The calculations are delegated to the shared Kerr module.
+    Retourne les rayons des horizons interne (r-) et externe (r+).
+    Ordre public de retour : (inner, outer).
     """
     params = _shared_parameters(mass, spin_parameter)
 
@@ -141,7 +161,7 @@ def horizon_radii(
         inner = _shared_inner_horizon_radius(params)
         outer = _shared_outer_horizon_radius(params)
     except (ValueError, ArithmeticError) as exc:
-        raise BaselineKerrError(str(exc)) from exc
+        raise BaselineKerrError(f"Échec du calcul des horizons : {exc}") from exc
 
     return float(inner), float(outer)
 
@@ -151,21 +171,29 @@ def ergosurface_radius(
     spin_parameter: float,
     theta: float,
 ) -> float:
-    """Return the outer stationary-limit surface radius."""
+    """Retourne le rayon de la surface limite stationnaire externe r_E(theta)."""
     params = _shared_parameters(mass, spin_parameter)
-    theta_value = _finite_float(theta, "Polar angle theta")
+    theta_value = _finite_float(theta, "Angle polaire theta")
 
     if not 0.0 <= theta_value <= math.pi:
-        raise BaselineKerrError(
-            "Polar angle must belong to [0, pi]."
-        )
+        raise BaselineKerrError("L'angle polaire doit appartenir à [0, pi].")
 
     try:
-        return float(
-            _shared_ergosurface_radius(theta_value, params)
-        )
+        return float(_shared_ergosurface_radius(theta_value, params))
     except (ValueError, ArithmeticError) as exc:
-        raise BaselineKerrError(str(exc)) from exc
+        raise BaselineKerrError(f"Échec du calcul de l'ergosurface : {exc}") from exc
+
+
+def _effective_spin_sign(spin_parameter: float, *, prograde: bool) -> tuple[float, float]:
+    """
+    Extrait l'amplitude absolue du spin |a| et le signe d'orientation effective s.
+
+    s = +1 si prograde (orbite dans le sens du moment cinétique du trou noir),
+    s = -1 si rétrograde.
+    """
+    abs_a = abs(spin_parameter)
+    sign = 1.0 if prograde else -1.0
+    return abs_a, sign
 
 
 def circular_orbit_angular_velocity(
@@ -176,35 +204,31 @@ def circular_orbit_angular_velocity(
     prograde: bool = True,
 ) -> float:
     """
-    Return dphi/dt for an equatorial circular Kerr geodesic.
+    Retourne la vitesse angulaire géodésique dphi/dt pour une orbite circulaire équatoriale :
 
-    Omega = s sqrt(M) / (r^(3/2) + s a sqrt(M)),
-    where s = +1 for prograde and -1 for retrograde motion.
+        Omega = s * sqrt(M) / (r^(3/2) + s * a * sqrt(M))
+
+    où s = +1 (prograde) ou -1 (retrograde), avec a = |a|.
     """
-    mass_value = _finite_float(mass, "Mass")
-    radius_value = _finite_float(radius, "Radius")
-    spin_value = _finite_float(spin_parameter, "Spin parameter")
+    mass_value = _finite_float(mass, "Masse M")
+    radius_value = _finite_float(radius, "Rayon r")
+    spin_value = _finite_float(spin_parameter, "Spin a")
 
     _shared_parameters(mass_value, spin_value)
 
     if mass_value <= 0.0 or radius_value <= 0.0:
-        raise BaselineKerrError(
-            "Mass and radius must be strictly positive."
-        )
+        raise BaselineKerrError("La masse et le rayon doivent être strictement positifs.")
 
     if not isinstance(prograde, bool):
-        raise BaselineKerrError("prograde must be a boolean.")
+        raise BaselineKerrError("prograde doit être un booléen.")
 
-    sign = 1.0 if prograde else -1.0
+    abs_a, sign = _effective_spin_sign(spin_value, prograde=prograde)
 
-    denominator = (
-        radius_value**1.5
-        + sign * spin_value * math.sqrt(mass_value)
-    )
+    denominator = radius_value**1.5 + sign * abs_a * math.sqrt(mass_value)
 
-    if not math.isfinite(denominator) or denominator <= 0.0:
+    if not math.isfinite(denominator) or denominator <= 1e-14:
         raise BaselineKerrError(
-            "Circular-orbit angular velocity is undefined."
+            f"Vitesse angulaire indéfinie (dénominateur singulier : {denominator:.3e})."
         )
 
     return sign * math.sqrt(mass_value) / denominator
@@ -218,44 +242,37 @@ def circular_orbit_time_dilation(
     prograde: bool = True,
 ) -> float:
     """
-    Return d(tau)/dt for an equatorial circular Kerr geodesic.
+    Retourne le facteur de dilatation temporelle dtau/dt pour une orbite circulaire équatoriale :
 
-    (d tau / dt)^2 =
-        1 - 3M/r + 2 s a sqrt(M)/r^(3/2)
+        (dtau/dt)^2 = 1 - 3M/r + 2 * s * a * sqrt(M) / r^(3/2)
 
-    A strictly positive radicand is required for a timelike orbit.
+    Exige un radicande strictement positif (orbite de genre temps, r > r_ph).
     """
-    mass_value = _finite_float(mass, "Mass")
-    radius_value = _finite_float(radius, "Radius")
-    spin_value = _finite_float(spin_parameter, "Spin parameter")
+    mass_value = _finite_float(mass, "Masse M")
+    radius_value = _finite_float(radius, "Rayon r")
+    spin_value = _finite_float(spin_parameter, "Spin a")
 
     _shared_parameters(mass_value, spin_value)
 
     if mass_value <= 0.0 or radius_value <= 0.0:
-        raise BaselineKerrError(
-            "Mass and radius must be strictly positive."
-        )
+        raise BaselineKerrError("La masse et le rayon doivent être strictement positifs.")
 
     if not isinstance(prograde, bool):
-        raise BaselineKerrError("prograde must be a boolean.")
+        raise BaselineKerrError("prograde doit être un booléen.")
 
-    sign = 1.0 if prograde else -1.0
+    abs_a, sign = _effective_spin_sign(spin_value, prograde=prograde)
 
     radicand = (
         1.0
         - 3.0 * mass_value / radius_value
-        + (
-            2.0
-            * sign
-            * spin_value
-            * math.sqrt(mass_value)
-            / radius_value**1.5
-        )
+        + 2.0 * sign * abs_a * math.sqrt(mass_value) / (radius_value**1.5)
     )
 
     if not math.isfinite(radicand) or radicand <= 0.0:
         raise BaselineKerrError(
-            "The selected circular orbit is not timelike."
+            f"L'orbite circulaire à r = {radius_value:.4f} n'est pas de genre temps "
+            f"(radicande (dtau/dt)^2 = {radicand:.6e} <= 0). "
+            f"Le rayon se situe sur ou sous la sphère de photons équatoriale."
         )
 
     return math.sqrt(radicand)
@@ -267,18 +284,14 @@ def _equatorial_metric_components(
     radius: float,
 ) -> tuple[float, float, float]:
     """
-    Return g_tt, g_tphi and g_phiphi at theta = pi/2.
-
-    The metric tensor is obtained from the shared Kerr implementation.
-    Its signature is (-, +, +, +).
+    Retourne g_tt, g_tphi et g_phiphi à theta = pi/2.
+    La métrique est extraite du module partagé avec signature (-, +, +, +).
     """
     params = _shared_parameters(mass, spin_parameter)
-    radius_value = _finite_float(radius, "Radius")
+    radius_value = _finite_float(radius, "Rayon r")
 
     if radius_value <= 0.0:
-        raise BaselineKerrError(
-            "Radius must be strictly positive."
-        )
+        raise BaselineKerrError("Le rayon doit être strictement positif.")
 
     try:
         tensor = _shared_metric(
@@ -287,7 +300,7 @@ def _equatorial_metric_components(
             params,
         )
     except (ValueError, ArithmeticError) as exc:
-        raise BaselineKerrError(str(exc)) from exc
+        raise BaselineKerrError(f"Erreur d'évaluation métrique : {exc}") from exc
 
     return (
         float(tensor[0, 0]),
@@ -304,15 +317,14 @@ def circular_orbit_four_velocity(
     prograde: bool = True,
 ) -> tuple[float, float, float, float]:
     """
-    Return the normalized circular-geodesic four-velocity.
+    Retourne la quadrivitesse u^mu normalisée pour une orbite circulaire équatoriale.
 
-    Coordinate order: (t, r, theta, phi).
-
-    For a circular equatorial orbit:
+    Ordre des coordonnées : (t, r, theta, phi).
+    Pour une orbite circulaire plane :
         u^r = 0
         u^theta = 0
+        u^t = dt/dtau = 1 / (dtau/dt)
         u^phi = Omega * u^t
-        u^t = dt/dtau
     """
     omega = circular_orbit_angular_velocity(
         mass,
@@ -332,10 +344,10 @@ def circular_orbit_four_velocity(
     u_phi = omega * u_t
 
     return (
-        u_t,
+        float(u_t),
         0.0,
         0.0,
-        u_phi,
+        float(u_phi),
     )
 
 
@@ -343,14 +355,15 @@ def evaluate_baseline_kerr(
     parameters: KerrBaselineParameters,
 ) -> KerrBaselineResult:
     """
-    Evaluate the isolated Kerr baseline scenario.
+    Évalue le scénario cinématique de référence dans Kerr.
 
-    The selected circular orbit must lie outside the outer event
-    horizon. Orbital stability is not enforced.
+    L'orbite circulaire doit se situer strictement à l'extérieur de l'horizon externe r+.
+    La condition temporelle (au-dessus de la sphère de photons) est vérifiée
+    lors du calcul de la dilatation temporelle.
     """
     if not isinstance(parameters, KerrBaselineParameters):
         raise BaselineKerrError(
-            "parameters must be KerrBaselineParameters."
+            "parameters doit être une instance de KerrBaselineParameters."
         )
 
     mass = parameters.mass
@@ -358,16 +371,13 @@ def evaluate_baseline_kerr(
     radius = parameters.radius
     spin_parameter = a_star * mass
 
-    r_inner, r_outer = horizon_radii(
-        mass,
-        spin_parameter,
-    )
+    r_inner, r_outer = horizon_radii(mass, spin_parameter)
 
     outside_horizon = radius > r_outer
-
     if not outside_horizon:
         raise BaselineKerrError(
-            "Circular observer must be outside the outer horizon."
+            f"L'observateur circulaire (r = {radius:.4f}) doit être strictement "
+            f"extérieur à l'horizon externe (r+ = {r_outer:.4f})."
         )
 
     omega = circular_orbit_angular_velocity(
@@ -399,10 +409,11 @@ def evaluate_baseline_kerr(
 
     u_t, _, _, u_phi = four_velocity
 
+    # g_uv u^u u^v = -1
     norm = (
-        g_tt * u_t**2
+        g_tt * (u_t**2)
         + 2.0 * g_tphi * u_t * u_phi
-        + g_phiphi * u_phi**2
+        + g_phiphi * (u_phi**2)
     )
 
     normalization_residual = abs(norm + 1.0)
@@ -425,58 +436,44 @@ def evaluate_baseline_kerr(
         time_dilation_factor=dilation,
         four_velocity=four_velocity,
         normalization_residual=normalization_residual,
-        orbit_direction=(
-            "prograde" if parameters.prograde else "retrograde"
-        ),
+        orbit_direction=("prograde" if parameters.prograde else "retrograde"),
         outside_outer_horizon=outside_horizon,
     )
 
 
+# ============================================================
+# TESTS D'AUTO-VALIDATION ANALYTIQUE ET NUMÉRIQUE
+# ============================================================
+
 def _run_self_tests() -> None:
-    """Run analytical and numerical consistency checks."""
+    """Vérifications de cohérence analytique, asymptotique et numérique."""
     mass = 1.0
 
-    # Schwarzschild horizon.
+    # 1. Horizons de Schwarzschild (a = 0)
     inner, outer = horizon_radii(mass, 0.0)
-    assert math.isclose(inner, 0.0, abs_tol=1e-14)
-    assert math.isclose(outer, 2.0, rel_tol=1e-14)
+    assert math.isclose(inner, 0.0, abs_tol=1e-14), f"r- attendu 0, reçu {inner}"
+    assert math.isclose(outer, 2.0, rel_tol=1e-14), f"r+ attendu 2, reçu {outer}"
 
-    # Extremal Kerr horizon.
-    inner, outer = horizon_radii(mass, 1.0)
-    assert math.isclose(inner, 1.0, rel_tol=1e-14)
-    assert math.isclose(outer, 1.0, rel_tol=1e-14)
+    # 2. Horizons de Kerr extrémal (a = M)
+    inner_ext, outer_ext = horizon_radii(mass, 1.0)
+    assert math.isclose(inner_ext, 1.0, rel_tol=1e-14)
+    assert math.isclose(outer_ext, 1.0, rel_tol=1e-14)
 
-    # Schwarzschild equatorial ergosurface.
+    # 3. Ergosurface équatoriale de Schwarzschild
     assert math.isclose(
         ergosurface_radius(1.0, 0.0, math.pi / 2.0),
         2.0,
         rel_tol=1e-14,
     )
 
-    # Schwarzschild circular orbit at r = 10M.
-    omega = circular_orbit_angular_velocity(
-        1.0,
-        10.0,
-        0.0,
-    )
-    assert math.isclose(
-        omega,
-        1.0 / (10.0**1.5),
-        rel_tol=1e-14,
-    )
+    # 4. Cinématique circulaire Schwarzschild à r = 10 M
+    omega = circular_orbit_angular_velocity(1.0, 10.0, 0.0)
+    assert math.isclose(omega, 1.0 / (10.0**1.5), rel_tol=1e-14)
 
-    dilation = circular_orbit_time_dilation(
-        1.0,
-        10.0,
-        0.0,
-    )
-    assert math.isclose(
-        dilation,
-        math.sqrt(0.7),
-        rel_tol=1e-14,
-    )
+    dilation = circular_orbit_time_dilation(1.0, 10.0, 0.0)
+    assert math.isclose(dilation, math.sqrt(0.7), rel_tol=1e-14)
 
-    # Schwarzschild normalization.
+    # 5. Normalisation de la quadrivitesse en limite Schwarzschild
     schwarzschild = evaluate_baseline_kerr(
         KerrBaselineParameters(
             mass=1.0,
@@ -484,20 +481,25 @@ def _run_self_tests() -> None:
             radius=10.0,
         )
     )
-    assert schwarzschild.normalization_residual < 1e-12
+    assert schwarzschild.normalization_residual < 1e-12, (
+        f"Résidu Schwarzschild trop grand : {schwarzschild.normalization_residual}"
+    )
 
-    # Rotating Kerr normalization, prograde.
+    # 6. Normalisation Kerr prograde (a = 0.5 M, r = 10 M)
     prograde = evaluate_baseline_kerr(
         KerrBaselineParameters(
             mass=1.0,
             dimensionless_spin=0.5,
             radius=10.0,
+            prograde=True,
         )
     )
     assert prograde.outside_outer_horizon
-    assert prograde.normalization_residual < 1e-12
+    assert prograde.normalization_residual < 1e-12, (
+        f"Résidu Kerr prograde trop grand : {prograde.normalization_residual}"
+    )
 
-    # Rotating Kerr normalization, retrograde.
+    # 7. Normalisation Kerr rétrograde (a = 0.5 M, r = 10 M)
     retrograde = evaluate_baseline_kerr(
         KerrBaselineParameters(
             mass=1.0,
@@ -507,18 +509,17 @@ def _run_self_tests() -> None:
         )
     )
     assert retrograde.orbit_direction == "retrograde"
-    assert retrograde.normalization_residual < 1e-12
-
-    # The shared metric must use the (-, +, +, +) convention.
-    g_tt, _, _ = _equatorial_metric_components(
-        1.0,
-        0.5,
-        10.0,
+    assert retrograde.normalization_residual < 1e-12, (
+        f"Résidu Kerr rétrograde trop grand : {retrograde.normalization_residual}"
     )
-    assert g_tt < 0.0
 
-    # Reject invalid inputs.
-    invalid_calls = (
+    # 8. Signature métrique : g_tt < 0 en régime asymptotique
+    g_tt, _, _ = _equatorial_metric_components(1.0, 0.5, 10.0)
+    assert g_tt < 0.0, f"g_tt doit être strictement négatif, obtenu {g_tt}"
+
+    # 9. Rejet des entrées non physiques
+    invalid_cases = (
+        # Rayon sous l'horizon externe (r = 1.0 M pour a = 0.5 M, r+ ≈ 1.866 M)
         lambda: evaluate_baseline_kerr(
             KerrBaselineParameters(
                 mass=1.0,
@@ -526,34 +527,37 @@ def _run_self_tests() -> None:
                 radius=1.0,
             )
         ),
+        # Masse nulle ou négative
         lambda: KerrBaselineParameters(
             mass=0.0,
             dimensionless_spin=0.0,
             radius=10.0,
         ),
+        # Spin super-extrémal (|chi| > 1)
         lambda: KerrBaselineParameters(
             mass=1.0,
-            dimensionless_spin=1.1,
+            dimensionless_spin=1.05,
             radius=10.0,
         ),
+        # Orbite circulaire sous la sphère de photons Schwarzschild (r = 2.5 M < 3 M)
         lambda: circular_orbit_time_dilation(
             1.0,
-            2.0,
+            2.5,
             0.0,
         ),
     )
 
-    for call in invalid_calls:
+    for case in invalid_cases:
         try:
-            call()
+            case()
         except BaselineKerrError:
             pass
         else:
             raise AssertionError(
-                "Invalid baseline Kerr input was accepted."
+                "Une entrée physique invalide a été acceptée sans lever BaselineKerrError."
             )
 
 
 if __name__ == "__main__":
     _run_self_tests()
-    print("baseline_kerr.py: self-tests passed.")
+    print("baseline_kerr.py : auto-tests analytiques et numériques validés avec succès.")
