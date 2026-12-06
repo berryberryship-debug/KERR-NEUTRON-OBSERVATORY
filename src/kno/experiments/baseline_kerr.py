@@ -2,23 +2,9 @@
 """
 Baseline Kerr experiment for KERR_NEUTRON_OBSERVATORY.
 
-This module defines a reproducible baseline experiment in a
-stationary Kerr spacetime.
-
-The baseline isolates the spacetime geometry and observer
-kinematics before introducing binary dynamics, gravitational-wave
-signals, quantum channels, or coupled reconstruction.
-
-Implemented quantities
-----------------------
-- Kerr horizon radii;
-- ergosurface radius;
-- equatorial circular-orbit angular velocity;
-- equatorial circular-orbit time-dilation factor;
-- observer four-velocity for a prograde or retrograde
-  equatorial circular geodesic;
-- normalization residual of the four-velocity;
-- basic physical-domain checks.
+The Kerr geometry is delegated to kno.spacetime.kerr_metric.
+This module retains the E0 experiment parameters, circular-orbit
+kinematics, four-velocity and normalization diagnostics.
 
 Conventions
 -----------
@@ -26,14 +12,9 @@ Conventions
 - Metric signature: (-, +, +, +).
 - Boyer-Lindquist coordinates: (t, r, theta, phi).
 - Black-hole mass M > 0.
-- Dimensionless spin: a_star = a / M, with |a_star| <= 1.
-- Circular geodesics are restricted to the equatorial plane.
-- The circular-orbit formulas apply outside the relevant
-  innermost stable circular orbit only if the orbit is required
-  to be stable. This module does not enforce that condition.
-
-This module does not integrate trajectories, propagate photons,
-model detectors, or reconstruct spacetime from observations.
+- Dimensionless spin: a_star = a / M, |a_star| <= 1.
+- Circular geodesics are equatorial.
+- Orbital stability is not enforced.
 """
 
 from __future__ import annotations
@@ -41,9 +22,41 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 
+from kno.spacetime.kerr_metric import (
+    KerrParameters,
+    ergosurface_radius as _shared_ergosurface_radius,
+    inner_horizon_radius as _shared_inner_horizon_radius,
+    metric as _shared_metric,
+    outer_horizon_radius as _shared_outer_horizon_radius,
+)
+
 
 class BaselineKerrError(ValueError):
-    """Raised when baseline Kerr parameters are invalid."""
+    """Raised when baseline Kerr parameters or calculations are invalid."""
+
+
+def _finite_float(value: float, name: str) -> float:
+    """Convert a scalar to float and require a finite value."""
+    try:
+        result = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise BaselineKerrError(f"{name} must be a finite number.") from exc
+
+    if not math.isfinite(result):
+        raise BaselineKerrError(f"{name} must be finite.")
+
+    return result
+
+
+def _shared_parameters(mass: float, spin_parameter: float) -> KerrParameters:
+    """Build validated parameters using the shared Kerr implementation."""
+    mass_value = _finite_float(mass, "Mass")
+    spin_value = _finite_float(spin_parameter, "Spin parameter")
+
+    try:
+        return KerrParameters(M=mass_value, a=spin_value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise BaselineKerrError(str(exc)) from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,34 +70,27 @@ class KerrBaselineParameters:
     theta: float = math.pi / 2.0
 
     def __post_init__(self) -> None:
-        values = (
-            self.mass,
-            self.dimensionless_spin,
-            self.radius,
-            self.theta,
-        )
+        mass = _finite_float(self.mass, "Mass")
+        spin = _finite_float(self.dimensionless_spin, "Dimensionless spin")
+        radius = _finite_float(self.radius, "Radius")
+        theta = _finite_float(self.theta, "Polar angle theta")
 
-        if not all(math.isfinite(float(value)) for value in values):
-            raise BaselineKerrError(
-                "All numerical parameters must be finite."
-            )
-
-        if self.mass <= 0.0:
+        if mass <= 0.0:
             raise BaselineKerrError(
                 "Black-hole mass must be strictly positive."
             )
 
-        if abs(self.dimensionless_spin) > 1.0:
+        if abs(spin) > 1.0:
             raise BaselineKerrError(
                 "Dimensionless spin must belong to [-1, 1]."
             )
 
-        if self.radius <= 0.0:
+        if radius <= 0.0:
             raise BaselineKerrError(
                 "Radius must be strictly positive."
             )
 
-        if not 0.0 <= self.theta <= math.pi:
+        if not 0.0 <= theta <= math.pi:
             raise BaselineKerrError(
                 "Polar angle theta must belong to [0, pi]."
             )
@@ -93,6 +99,11 @@ class KerrBaselineParameters:
             raise BaselineKerrError(
                 "prograde must be a boolean."
             )
+
+        object.__setattr__(self, "mass", mass)
+        object.__setattr__(self, "dimensionless_spin", spin)
+        object.__setattr__(self, "radius", radius)
+        object.__setattr__(self, "theta", theta)
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,35 +132,18 @@ def horizon_radii(
     """
     Return inner and outer Kerr horizon radii.
 
-    r_± = M ± sqrt(M² - a²)
+    The public return order is (inner, outer).
+    The calculations are delegated to the shared Kerr module.
     """
+    params = _shared_parameters(mass, spin_parameter)
 
-    if not math.isfinite(mass) or mass <= 0.0:
-        raise BaselineKerrError(
-            "Mass must be finite and strictly positive."
-        )
+    try:
+        inner = _shared_inner_horizon_radius(params)
+        outer = _shared_outer_horizon_radius(params)
+    except (ValueError, ArithmeticError) as exc:
+        raise BaselineKerrError(str(exc)) from exc
 
-    if not math.isfinite(spin_parameter):
-        raise BaselineKerrError(
-            "Spin parameter must be finite."
-        )
-
-    if abs(spin_parameter) > mass:
-        raise BaselineKerrError(
-            "Kerr spin parameter must satisfy |a| <= M."
-        )
-
-    discriminant = max(
-        0.0,
-        mass**2 - spin_parameter**2,
-    )
-
-    root = math.sqrt(discriminant)
-
-    return (
-        mass - root,
-        mass + root,
-    )
+    return float(inner), float(outer)
 
 
 def ergosurface_radius(
@@ -157,41 +151,21 @@ def ergosurface_radius(
     spin_parameter: float,
     theta: float,
 ) -> float:
-    """
-    Return the outer stationary-limit surface radius.
+    """Return the outer stationary-limit surface radius."""
+    params = _shared_parameters(mass, spin_parameter)
+    theta_value = _finite_float(theta, "Polar angle theta")
 
-    r_ergo = M + sqrt(M² - a² cos²(theta))
-    """
-
-    if not all(
-        math.isfinite(value)
-        for value in (mass, spin_parameter, theta)
-    ):
-        raise BaselineKerrError(
-            "Ergosurface parameters must be finite."
-        )
-
-    if mass <= 0.0:
-        raise BaselineKerrError(
-            "Mass must be strictly positive."
-        )
-
-    if abs(spin_parameter) > mass:
-        raise BaselineKerrError(
-            "Spin parameter must satisfy |a| <= M."
-        )
-
-    if not 0.0 <= theta <= math.pi:
+    if not 0.0 <= theta_value <= math.pi:
         raise BaselineKerrError(
             "Polar angle must belong to [0, pi]."
         )
 
-    discriminant = (
-        mass**2
-        - spin_parameter**2 * math.cos(theta)**2
-    )
-
-    return mass + math.sqrt(max(0.0, discriminant))
+    try:
+        return float(
+            _shared_ergosurface_radius(theta_value, params)
+        )
+    except (ValueError, ArithmeticError) as exc:
+        raise BaselineKerrError(str(exc)) from exc
 
 
 def circular_orbit_angular_velocity(
@@ -204,50 +178,36 @@ def circular_orbit_angular_velocity(
     """
     Return dphi/dt for an equatorial circular Kerr geodesic.
 
-    Omega = ±sqrt(M) / (r^(3/2) ± a sqrt(M))
-
-    The sign convention selects the orbital direction relative
-    to the positive azimuthal coordinate direction.
-
-    The denominator must be positive for the selected branch.
+    Omega = s sqrt(M) / (r^(3/2) + s a sqrt(M)),
+    where s = +1 for prograde and -1 for retrograde motion.
     """
+    mass_value = _finite_float(mass, "Mass")
+    radius_value = _finite_float(radius, "Radius")
+    spin_value = _finite_float(spin_parameter, "Spin parameter")
 
-    if not all(
-        math.isfinite(value)
-        for value in (mass, radius, spin_parameter)
-    ):
-        raise BaselineKerrError(
-            "Circular-orbit parameters must be finite."
-        )
+    _shared_parameters(mass_value, spin_value)
 
-    if mass <= 0.0 or radius <= 0.0:
+    if mass_value <= 0.0 or radius_value <= 0.0:
         raise BaselineKerrError(
             "Mass and radius must be strictly positive."
         )
 
-    if abs(spin_parameter) > mass:
-        raise BaselineKerrError(
-            "Spin parameter must satisfy |a| <= M."
-        )
-
     if not isinstance(prograde, bool):
-        raise BaselineKerrError(
-            "prograde must be a boolean."
-        )
+        raise BaselineKerrError("prograde must be a boolean.")
 
     sign = 1.0 if prograde else -1.0
 
     denominator = (
-        radius**1.5
-        + sign * spin_parameter * math.sqrt(mass)
+        radius_value**1.5
+        + sign * spin_value * math.sqrt(mass_value)
     )
 
-    if denominator <= 0.0:
+    if not math.isfinite(denominator) or denominator <= 0.0:
         raise BaselineKerrError(
             "Circular-orbit angular velocity is undefined."
         )
 
-    return sign * math.sqrt(mass) / denominator
+    return sign * math.sqrt(mass_value) / denominator
 
 
 def circular_orbit_time_dilation(
@@ -260,50 +220,40 @@ def circular_orbit_time_dilation(
     """
     Return d(tau)/dt for an equatorial circular Kerr geodesic.
 
-    The expression is derived from normalization of the
-    circular-geodesic four-velocity:
-
     (d tau / dt)^2 =
         1 - 3M/r + 2 s a sqrt(M)/r^(3/2)
 
-    where s = +1 for prograde and -1 for retrograde motion.
-
-    A positive radicand is required for a timelike orbit.
+    A strictly positive radicand is required for a timelike orbit.
     """
+    mass_value = _finite_float(mass, "Mass")
+    radius_value = _finite_float(radius, "Radius")
+    spin_value = _finite_float(spin_parameter, "Spin parameter")
 
-    if not all(
-        math.isfinite(value)
-        for value in (mass, radius, spin_parameter)
-    ):
-        raise BaselineKerrError(
-            "Time-dilation parameters must be finite."
-        )
+    _shared_parameters(mass_value, spin_value)
 
-    if mass <= 0.0 or radius <= 0.0:
+    if mass_value <= 0.0 or radius_value <= 0.0:
         raise BaselineKerrError(
             "Mass and radius must be strictly positive."
         )
 
-    if abs(spin_parameter) > mass:
-        raise BaselineKerrError(
-            "Spin parameter must satisfy |a| <= M."
-        )
-
     if not isinstance(prograde, bool):
-        raise BaselineKerrError(
-            "prograde must be a boolean."
-        )
+        raise BaselineKerrError("prograde must be a boolean.")
 
     sign = 1.0 if prograde else -1.0
 
     radicand = (
         1.0
-        - 3.0 * mass / radius
-        + 2.0 * sign * spin_parameter
-        * math.sqrt(mass) / radius**1.5
+        - 3.0 * mass_value / radius_value
+        + (
+            2.0
+            * sign
+            * spin_value
+            * math.sqrt(mass_value)
+            / radius_value**1.5
+        )
     )
 
-    if radicand <= 0.0:
+    if not math.isfinite(radicand) or radicand <= 0.0:
         raise BaselineKerrError(
             "The selected circular orbit is not timelike."
         )
@@ -317,35 +267,32 @@ def _equatorial_metric_components(
     radius: float,
 ) -> tuple[float, float, float]:
     """
-    Return g_tt, g_tphi and g_phiphi at the equatorial plane.
+    Return g_tt, g_tphi and g_phiphi at theta = pi/2.
 
-    Boyer-Lindquist coordinates and signature (-, +, +, +).
+    The metric tensor is obtained from the shared Kerr implementation.
+    Its signature is (-, +, +, +).
     """
+    params = _shared_parameters(mass, spin_parameter)
+    radius_value = _finite_float(radius, "Radius")
 
-    if mass <= 0.0 or radius <= 0.0:
+    if radius_value <= 0.0:
         raise BaselineKerrError(
-            "Mass and radius must be strictly positive."
+            "Radius must be strictly positive."
         )
 
-    if abs(spin_parameter) > mass:
-        raise BaselineKerrError(
-            "Spin parameter must satisfy |a| <= M."
+    try:
+        tensor = _shared_metric(
+            radius_value,
+            math.pi / 2.0,
+            params,
         )
-
-    g_tt = 1.0 - 2.0 * mass / radius
-
-    g_tphi = -2.0 * mass * spin_parameter / radius
-
-    g_phiphi = (
-        radius**2
-        + spin_parameter**2
-        + 2.0 * mass * spin_parameter**2 / radius
-    )
+    except (ValueError, ArithmeticError) as exc:
+        raise BaselineKerrError(str(exc)) from exc
 
     return (
-        g_tt,
-        g_tphi,
-        g_phiphi,
+        float(tensor[0, 0]),
+        float(tensor[0, 3]),
+        float(tensor[3, 3]),
     )
 
 
@@ -359,8 +306,7 @@ def circular_orbit_four_velocity(
     """
     Return the normalized circular-geodesic four-velocity.
 
-    Coordinates:
-        (t, r, theta, phi)
+    Coordinate order: (t, r, theta, phi).
 
     For a circular equatorial orbit:
         u^r = 0
@@ -368,7 +314,6 @@ def circular_orbit_four_velocity(
         u^phi = Omega * u^t
         u^t = dt/dtau
     """
-
     omega = circular_orbit_angular_velocity(
         mass,
         radius,
@@ -400,19 +345,17 @@ def evaluate_baseline_kerr(
     """
     Evaluate the isolated Kerr baseline scenario.
 
-    The selected circular orbit must lie outside the outer
-    event horizon. This routine does not require it to be stable.
+    The selected circular orbit must lie outside the outer event
+    horizon. Orbital stability is not enforced.
     """
-
     if not isinstance(parameters, KerrBaselineParameters):
         raise BaselineKerrError(
             "parameters must be KerrBaselineParameters."
         )
 
-    mass = float(parameters.mass)
-    a_star = float(parameters.dimensionless_spin)
-    radius = float(parameters.radius)
-
+    mass = parameters.mass
+    a_star = parameters.dimensionless_spin
+    radius = parameters.radius
     spin_parameter = a_star * mass
 
     r_inner, r_outer = horizon_radii(
@@ -491,31 +434,23 @@ def evaluate_baseline_kerr(
 
 def _run_self_tests() -> None:
     """Run analytical and numerical consistency checks."""
-
     mass = 1.0
 
     # Schwarzschild horizon.
-    inner, outer = horizon_radii(
-        mass,
-        0.0,
-    )
-
-    assert math.isclose(inner, 0.0)
-    assert math.isclose(outer, 2.0)
+    inner, outer = horizon_radii(mass, 0.0)
+    assert math.isclose(inner, 0.0, abs_tol=1e-14)
+    assert math.isclose(outer, 2.0, rel_tol=1e-14)
 
     # Extremal Kerr horizon.
-    inner, outer = horizon_radii(
-        mass,
-        1.0,
-    )
-
-    assert math.isclose(inner, 1.0)
-    assert math.isclose(outer, 1.0)
+    inner, outer = horizon_radii(mass, 1.0)
+    assert math.isclose(inner, 1.0, rel_tol=1e-14)
+    assert math.isclose(outer, 1.0, rel_tol=1e-14)
 
     # Schwarzschild equatorial ergosurface.
     assert math.isclose(
         ergosurface_radius(1.0, 0.0, math.pi / 2.0),
         2.0,
+        rel_tol=1e-14,
     )
 
     # Schwarzschild circular orbit at r = 10M.
@@ -524,10 +459,10 @@ def _run_self_tests() -> None:
         10.0,
         0.0,
     )
-
     assert math.isclose(
         omega,
         1.0 / (10.0**1.5),
+        rel_tol=1e-14,
     )
 
     dilation = circular_orbit_time_dilation(
@@ -535,25 +470,34 @@ def _run_self_tests() -> None:
         10.0,
         0.0,
     )
-
     assert math.isclose(
         dilation,
         math.sqrt(0.7),
+        rel_tol=1e-14,
     )
 
-    # Normalization of the circular four-velocity.
-    result = evaluate_baseline_kerr(
+    # Schwarzschild normalization.
+    schwarzschild = evaluate_baseline_kerr(
+        KerrBaselineParameters(
+            mass=1.0,
+            dimensionless_spin=0.0,
+            radius=10.0,
+        )
+    )
+    assert schwarzschild.normalization_residual < 1e-12
+
+    # Rotating Kerr normalization, prograde.
+    prograde = evaluate_baseline_kerr(
         KerrBaselineParameters(
             mass=1.0,
             dimensionless_spin=0.5,
             radius=10.0,
         )
     )
+    assert prograde.outside_outer_horizon
+    assert prograde.normalization_residual < 1e-12
 
-    assert result.outside_outer_horizon
-    assert result.normalization_residual < 1e-12
-
-    # Retrograde orbit remains timelike at this radius.
+    # Rotating Kerr normalization, retrograde.
     retrograde = evaluate_baseline_kerr(
         KerrBaselineParameters(
             mass=1.0,
@@ -562,11 +506,18 @@ def _run_self_tests() -> None:
             prograde=False,
         )
     )
-
     assert retrograde.orbit_direction == "retrograde"
     assert retrograde.normalization_residual < 1e-12
 
-    # Reject a radius inside the outer horizon.
+    # The shared metric must use the (-, +, +, +) convention.
+    g_tt, _, _ = _equatorial_metric_components(
+        1.0,
+        0.5,
+        10.0,
+    )
+    assert g_tt < 0.0
+
+    # Reject invalid inputs.
     invalid_calls = (
         lambda: evaluate_baseline_kerr(
             KerrBaselineParameters(
