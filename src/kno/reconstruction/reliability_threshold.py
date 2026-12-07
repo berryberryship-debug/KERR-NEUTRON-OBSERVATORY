@@ -1,78 +1,128 @@
 
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
 """
-Reliability thresholds for reconstructed observables in
+src/kno/reconstruction/reliability_threshold.py
+
+Seuils de fiabilité pour les observables reconstruites dans
 KERR_NEUTRON_OBSERVATORY.
 
-This module evaluates whether a reconstruction satisfies a set
-of predefined numerical acceptance criteria.
+Ce module évalue une reconstruction à partir de critères
+numériques d'acceptation définis préalablement.
 
-It distinguishes three outcomes:
+Trois résultats sont possibles :
 
-- ACCEPTED: all required measurements satisfy their thresholds;
-- REJECTED: at least one measured criterion violates its threshold;
-- INDETERMINATE: one or more required measurements are unavailable
-  or invalid, and no measured criterion has already caused rejection.
+- ACCEPTED : tous les critères requis sont satisfaits ;
+- REJECTED : au moins un critère mesuré viole son seuil ;
+- INDETERMINATE : une ou plusieurs mesures requises sont
+  indisponibles ou invalides, sans violation mesurée.
 
-The thresholds are protocol parameters. They must be justified
-and fixed before evaluating the reconstruction.
+Les seuils sont des paramètres du protocole.
+Ils doivent être justifiés et fixés avant l'évaluation.
 
-They are not universal physical constants and do not establish
-physical validity, causal consistency, or experimental certainty.
+Ils ne constituent pas des constantes physiques universelles
+et ne démontrent ni validité physique, ni cohérence causale,
+ni certitude expérimentale.
 
 Conventions
 -----------
-- RMSE is non-negative.
-- Relative error is non-negative.
-- Accessible fraction belongs to [0, 1].
-- SNR is non-negative.
-- Maximum-error thresholds are inclusive.
-- Minimum-acceptance thresholds are inclusive.
-- Missing or non-finite measurements cannot establish acceptance.
-- A measured threshold violation takes precedence over missing data.
+- RMSE >= 0.
+- Erreur relative >= 0.
+- Fraction accessible dans [0, 1].
+- SNR >= 0.
+- Les seuils maximum sont inclusifs.
+- Les seuils minimum sont inclusifs.
+- Une mesure absente ou invalide ne permet pas l'acceptation.
+- Une violation mesurée prévaut sur une donnée manquante.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-import math
+from numbers import Real
+from typing import Any
 
 
 class ReliabilityThresholdError(ValueError):
-    """Raised when threshold definitions are invalid."""
+    """Erreur dans la définition ou l'utilisation des seuils."""
 
 
 class ReliabilityStatus(str, Enum):
-    """Possible outcomes of a reliability evaluation."""
+    """Résultats possibles d'une évaluation de fiabilité."""
 
     ACCEPTED = "ACCEPTED"
     REJECTED = "REJECTED"
     INDETERMINATE = "INDETERMINATE"
 
 
+def _validate_threshold(
+    value: Any,
+    name: str,
+    *,
+    allow_none: bool = True,
+    maximum: float | None = None,
+) -> float | None:
+    """
+    Valide et normalise un seuil numérique.
+
+    Les booléens, chaînes, nombres complexes et valeurs non finies
+    sont refusés.
+    """
+
+    if value is None:
+        if allow_none:
+            return None
+        raise ReliabilityThresholdError(
+            f"{name} est obligatoire."
+        )
+
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise ReliabilityThresholdError(
+            f"{name} doit être un nombre réel."
+        )
+
+    numeric = float(value)
+
+    if numeric != numeric or numeric in (float("inf"), float("-inf")):
+        raise ReliabilityThresholdError(
+            f"{name} doit être fini."
+        )
+
+    if numeric < 0.0:
+        raise ReliabilityThresholdError(
+            f"{name} doit être positif ou nul."
+        )
+
+    if maximum is not None and numeric > maximum:
+        raise ReliabilityThresholdError(
+            f"{name} doit appartenir à [0, {maximum}]."
+        )
+
+    return numeric
+
+
 @dataclass(frozen=True, slots=True)
 class ReliabilityThreshold:
     """
-    Numerical acceptance criteria for a reconstruction.
+    Critères numériques d'acceptation d'une reconstruction.
 
     Parameters
     ----------
     maximum_rmse:
-        Maximum permitted root mean square error.
+        Erreur quadratique moyenne maximale autorisée.
 
     maximum_relative_error:
-        Optional maximum permitted relative error.
+        Erreur relative maximale facultative.
 
     minimum_accessible_fraction:
-        Optional minimum fraction of accessible channels.
+        Fraction minimale de canaux accessibles.
 
     minimum_snr:
-        Optional minimum signal-to-noise ratio.
+        Rapport signal/bruit minimal.
 
-    A criterion is required only when its corresponding threshold
-    is defined. Missing measurements for required criteria produce
-    an INDETERMINATE outcome unless another measured criterion
-    already produces a rejection.
+    Un critère facultatif n'est évalué que si son seuil est défini.
     """
 
     maximum_rmse: float
@@ -81,134 +131,120 @@ class ReliabilityThreshold:
     minimum_snr: float | None = None
 
     def __post_init__(self) -> None:
-        self._validate_non_negative(
-            self.maximum_rmse,
+        # Normalisation et validation en une seule opération.
+        object.__setattr__(
+            self,
             "maximum_rmse",
-            allow_none=False,
+            _validate_threshold(
+                self.maximum_rmse,
+                "maximum_rmse",
+                allow_none=False,
+            ),
         )
 
-        self._validate_non_negative(
-            self.maximum_relative_error,
+        object.__setattr__(
+            self,
             "maximum_relative_error",
+            _validate_threshold(
+                self.maximum_relative_error,
+                "maximum_relative_error",
+            ),
         )
 
-        self._validate_fraction(
-            self.minimum_accessible_fraction,
+        object.__setattr__(
+            self,
             "minimum_accessible_fraction",
+            _validate_threshold(
+                self.minimum_accessible_fraction,
+                "minimum_accessible_fraction",
+                maximum=1.0,
+            ),
         )
 
-        self._validate_non_negative(
-            self.minimum_snr,
+        object.__setattr__(
+            self,
             "minimum_snr",
+            _validate_threshold(
+                self.minimum_snr,
+                "minimum_snr",
+            ),
         )
-
-    @staticmethod
-    def _validate_non_negative(
-        value: float | None,
-        name: str,
-        *,
-        allow_none: bool = True,
-    ) -> None:
-        if value is None:
-            if allow_none:
-                return
-
-            raise ReliabilityThresholdError(
-                f"{name} is required."
-            )
-
-        if isinstance(value, bool):
-            raise ReliabilityThresholdError(
-                f"{name} must be a finite non-negative number."
-            )
-
-        try:
-            numeric_value = float(value)
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise ReliabilityThresholdError(
-                f"{name} must be a finite non-negative number."
-            ) from exc
-
-        if not math.isfinite(numeric_value) or numeric_value < 0.0:
-            raise ReliabilityThresholdError(
-                f"{name} must be a finite non-negative number."
-            )
-
-    @staticmethod
-    def _validate_fraction(
-        value: float | None,
-        name: str,
-    ) -> None:
-        if value is None:
-            return
-
-        if isinstance(value, bool):
-            raise ReliabilityThresholdError(
-                f"{name} must belong to [0, 1]."
-            )
-
-        try:
-            numeric_value = float(value)
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise ReliabilityThresholdError(
-                f"{name} must belong to [0, 1]."
-            ) from exc
-
-        if (
-            not math.isfinite(numeric_value)
-            or not 0.0 <= numeric_value <= 1.0
-        ):
-            raise ReliabilityThresholdError(
-                f"{name} must belong to [0, 1]."
-            )
 
 
 @dataclass(frozen=True, slots=True)
 class ReliabilityEvaluation:
-    """Result of a reconstruction reliability evaluation."""
+    """Résultat immuable d'une évaluation de fiabilité."""
 
     status: ReliabilityStatus
     reasons: tuple[str, ...]
     checked_criteria: tuple[str, ...]
     missing_criteria: tuple[str, ...]
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.status, ReliabilityStatus):
+            raise ReliabilityThresholdError(
+                "status doit être une valeur de ReliabilityStatus."
+            )
+
+        for name in (
+            "reasons",
+            "checked_criteria",
+            "missing_criteria",
+        ):
+            value = getattr(self, name)
+
+            if not isinstance(value, tuple):
+                raise ReliabilityThresholdError(
+                    f"{name} doit être un tuple."
+                )
+
+            if not all(isinstance(item, str) for item in value):
+                raise ReliabilityThresholdError(
+                    f"Tous les éléments de {name} doivent être des chaînes."
+                )
+
+        if set(self.checked_criteria) & set(self.missing_criteria):
+            raise ReliabilityThresholdError(
+                "Un critère ne peut pas être simultanément vérifié "
+                "et manquant."
+            )
+
     @property
     def accepted(self) -> bool:
-        """Return True only when all required criteria are satisfied."""
+        """Indique si l'évaluation est acceptée."""
 
         return self.status is ReliabilityStatus.ACCEPTED
 
 
 def _read_measurement(
-    value: float | None,
+    value: Any,
     name: str,
 ) -> tuple[float | None, str | None]:
     """
-    Validate a measurement without converting invalid values
-    into apparently valid numerical results.
+    Valide une mesure.
 
-    None and non-finite values are treated as unavailable.
-    Negative measurements are treated as invalid.
+    None et les valeurs non finies sont indisponibles.
+    Les types non numériques et les valeurs négatives sont invalides.
     """
 
     if value is None:
         return None, f"{name} is missing."
 
-    if isinstance(value, bool):
+    if isinstance(value, bool) or not isinstance(value, Real):
         return None, f"{name} is invalid."
 
-    try:
-        numeric_value = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return None, f"{name} is invalid."
+    numeric = float(value)
 
-    if not math.isfinite(numeric_value):
+    if numeric != numeric or numeric in (
+        float("inf"),
+        float("-inf"),
+    ):
         return None, f"{name} is non-finite."
 
-    if numeric_value < 0.0:
+    if numeric < 0.0:
         return None, f"{name} cannot be negative."
 
-    return numeric_value, None
+    return numeric, None
 
 
 def evaluate_reliability(
@@ -220,117 +256,124 @@ def evaluate_reliability(
     snr: float | None = None,
 ) -> ReliabilityEvaluation:
     """
-    Evaluate a reconstruction against predefined thresholds.
+    Évalue une reconstruction par rapport aux seuils prédéfinis.
 
-    Rejection takes precedence over indeterminacy:
-    if an available measurement violates a criterion, the
-    reconstruction is REJECTED even if another required
-    measurement is missing.
-
-    Otherwise, missing or invalid required measurements produce
-    INDETERMINATE.
-
-    All configured thresholds must be satisfied for ACCEPTED.
+    Priorité décisionnelle
+    ----------------------
+    1. REJECTED si au moins une violation mesurée existe.
+    2. INDETERMINATE si une mesure requise est absente ou invalide.
+    3. ACCEPTED si tous les critères configurés sont satisfaits.
     """
 
     if not isinstance(thresholds, ReliabilityThreshold):
         raise ReliabilityThresholdError(
-            "thresholds must be a ReliabilityThreshold instance."
+            "thresholds doit être une instance de ReliabilityThreshold."
         )
 
     reasons: list[str] = []
     checked: list[str] = []
     missing: list[str] = []
+
     rejected = False
 
-    # RMSE is always a required measurement.
-    measured_rmse, rmse_error = _read_measurement(
-        rmse,
-        "RMSE",
-    )
+    def evaluate_maximum(
+        name: str,
+        measurement: Any,
+        threshold: float | None,
+        display_name: str,
+    ) -> None:
+        nonlocal rejected
 
-    if rmse_error is not None:
-        missing.append("rmse")
-        reasons.append(rmse_error)
-    else:
-        checked.append("rmse")
+        if threshold is None:
+            return
 
-        if measured_rmse > thresholds.maximum_rmse:
+        measured, error = _read_measurement(
+            measurement,
+            display_name,
+        )
+
+        if error is not None:
+            missing.append(name)
+            reasons.append(error)
+            return
+
+        checked.append(name)
+
+        if measured > threshold:
             rejected = True
             reasons.append(
-                "RMSE exceeds the maximum permitted threshold."
+                f"{display_name} exceeds the maximum permitted threshold."
             )
 
-    # Relative error is checked only when configured.
-    if thresholds.maximum_relative_error is not None:
-        measured_relative, relative_error_message = (
-            _read_measurement(
-                relative_error,
-                "Relative error",
-            )
+    def evaluate_minimum(
+        name: str,
+        measurement: Any,
+        threshold: float | None,
+        display_name: str,
+    ) -> None:
+        nonlocal rejected
+
+        if threshold is None:
+            return
+
+        measured, error = _read_measurement(
+            measurement,
+            display_name,
         )
 
-        if relative_error_message is not None:
-            missing.append("relative_error")
-            reasons.append(relative_error_message)
-        else:
-            checked.append("relative_error")
+        if error is not None:
+            missing.append(name)
+            reasons.append(error)
+            return
 
-            if (
-                measured_relative
-                > thresholds.maximum_relative_error
-            ):
-                rejected = True
-                reasons.append(
-                    "Relative error exceeds the maximum permitted threshold."
-                )
-
-    # Accessible fraction is checked only when configured.
-    if thresholds.minimum_accessible_fraction is not None:
-        measured_accessible, accessible_error = _read_measurement(
-            accessible_fraction,
-            "Accessible fraction",
-        )
-
-        if accessible_error is not None:
-            missing.append("accessible_fraction")
-            reasons.append(accessible_error)
-        elif measured_accessible > 1.0:
-            missing.append("accessible_fraction")
+        # La fraction accessible possède un domaine physique
+        # et mathématique spécifique.
+        if name == "accessible_fraction" and measured > 1.0:
+            missing.append(name)
             reasons.append(
                 "Accessible fraction must belong to [0, 1]."
             )
-        else:
-            checked.append("accessible_fraction")
+            return
 
-            if (
-                measured_accessible
-                < thresholds.minimum_accessible_fraction
-            ):
-                rejected = True
-                reasons.append(
-                    "Accessible fraction is below the minimum permitted threshold."
-                )
+        checked.append(name)
 
-    # SNR is checked only when configured.
-    if thresholds.minimum_snr is not None:
-        measured_snr, snr_error = _read_measurement(
-            snr,
-            "SNR",
-        )
+        if measured < threshold:
+            rejected = True
+            reasons.append(
+                f"{display_name} is below the minimum permitted threshold."
+            )
 
-        if snr_error is not None:
-            missing.append("snr")
-            reasons.append(snr_error)
-        else:
-            checked.append("snr")
+    # RMSE : critère toujours obligatoire.
+    evaluate_maximum(
+        "rmse",
+        rmse,
+        thresholds.maximum_rmse,
+        "RMSE",
+    )
 
-            if measured_snr < thresholds.minimum_snr:
-                rejected = True
-                reasons.append(
-                    "SNR is below the minimum permitted threshold."
-                )
+    # Critères facultatifs.
+    evaluate_maximum(
+        "relative_error",
+        relative_error,
+        thresholds.maximum_relative_error,
+        "Relative error",
+    )
 
+    evaluate_minimum(
+        "accessible_fraction",
+        accessible_fraction,
+        thresholds.minimum_accessible_fraction,
+        "Accessible fraction",
+    )
+
+    evaluate_minimum(
+        "snr",
+        snr,
+        thresholds.minimum_snr,
+        "SNR",
+    )
+
+    # Priorité à toute violation mesurée.
     if rejected:
         status = ReliabilityStatus.REJECTED
 
@@ -352,9 +395,8 @@ def evaluate_reliability(
 
 
 def _run_self_tests() -> None:
-    """Run analytical and numerical consistency checks."""
+    """Vérifications analytiques et numériques du module."""
 
-    # All configured criteria satisfied.
     thresholds = ReliabilityThreshold(
         maximum_rmse=0.10,
         maximum_relative_error=0.05,
@@ -362,6 +404,7 @@ def _run_self_tests() -> None:
         minimum_snr=10.0,
     )
 
+    # 1. Toutes les mesures satisfont les critères.
     accepted = evaluate_reliability(
         thresholds,
         rmse=0.05,
@@ -374,8 +417,8 @@ def _run_self_tests() -> None:
     assert accepted.accepted
     assert not accepted.missing_criteria
 
-    # Excessive RMSE must cause rejection.
-    excessive_error = evaluate_reliability(
+    # 2. RMSE excessive.
+    rejected_rmse = evaluate_reliability(
         thresholds,
         rmse=0.20,
         relative_error=0.02,
@@ -383,10 +426,10 @@ def _run_self_tests() -> None:
         snr=15.0,
     )
 
-    assert excessive_error.status is ReliabilityStatus.REJECTED
+    assert rejected_rmse.status is ReliabilityStatus.REJECTED
 
-    # Insufficient accessible fraction must cause rejection.
-    insufficient_access = evaluate_reliability(
+    # 3. Fraction accessible insuffisante.
+    rejected_access = evaluate_reliability(
         thresholds,
         rmse=0.05,
         relative_error=0.02,
@@ -394,10 +437,10 @@ def _run_self_tests() -> None:
         snr=15.0,
     )
 
-    assert insufficient_access.status is ReliabilityStatus.REJECTED
+    assert rejected_access.status is ReliabilityStatus.REJECTED
 
-    # Missing required data must produce an indeterminate result.
-    missing_data = evaluate_reliability(
+    # 4. Mesure requise absente.
+    indeterminate = evaluate_reliability(
         thresholds,
         rmse=0.05,
         relative_error=None,
@@ -405,11 +448,11 @@ def _run_self_tests() -> None:
         snr=15.0,
     )
 
-    assert missing_data.status is ReliabilityStatus.INDETERMINATE
-    assert "relative_error" in missing_data.missing_criteria
+    assert indeterminate.status is ReliabilityStatus.INDETERMINATE
+    assert "relative_error" in indeterminate.missing_criteria
 
-    # A measured rejection takes precedence over missing data.
-    rejection_with_missing_data = evaluate_reliability(
+    # 5. Une violation mesurée prévaut sur une mesure absente.
+    rejection_with_missing = evaluate_reliability(
         thresholds,
         rmse=0.20,
         relative_error=None,
@@ -418,11 +461,11 @@ def _run_self_tests() -> None:
     )
 
     assert (
-        rejection_with_missing_data.status
+        rejection_with_missing.status
         is ReliabilityStatus.REJECTED
     )
 
-    # Threshold boundaries are inclusive.
+    # 6. Les frontières sont inclusives.
     boundary = evaluate_reliability(
         thresholds,
         rmse=0.10,
@@ -433,7 +476,7 @@ def _run_self_tests() -> None:
 
     assert boundary.status is ReliabilityStatus.ACCEPTED
 
-    # Non-finite measurements cannot establish acceptance.
+    # 7. Les valeurs non finies sont indisponibles.
     non_finite = evaluate_reliability(
         thresholds,
         rmse=float("nan"),
@@ -446,7 +489,7 @@ def _run_self_tests() -> None:
     assert "rmse" in non_finite.missing_criteria
     assert "snr" in non_finite.missing_criteria
 
-    # An accessible fraction outside its domain is unavailable.
+    # 8. Une fraction supérieure à 1 est invalide.
     invalid_fraction = evaluate_reliability(
         thresholds,
         rmse=0.05,
@@ -460,22 +503,40 @@ def _run_self_tests() -> None:
         is ReliabilityStatus.INDETERMINATE
     )
 
-    # Optional criteria do not require measurements.
+    # 9. Une configuration RMSE seule fonctionne.
     rmse_only = ReliabilityThreshold(
         maximum_rmse=0.10,
     )
 
-    simple_result = evaluate_reliability(
+    simple = evaluate_reliability(
         rmse_only,
         rmse=0.05,
     )
 
-    assert simple_result.status is ReliabilityStatus.ACCEPTED
+    assert simple.status is ReliabilityStatus.ACCEPTED
 
-    # Invalid threshold definitions must be rejected.
+    # 10. Les mesures de type chaîne ou booléen sont invalides.
+    invalid_measurements = (
+        "0.05",
+        True,
+        0.05 + 0.0j,
+        object(),
+    )
+
+    for measurement in invalid_measurements:
+        result = evaluate_reliability(
+            rmse_only,
+            rmse=measurement,
+        )
+
+        assert result.status is ReliabilityStatus.INDETERMINATE
+
+    # 11. Les seuils incorrects sont refusés.
     invalid_thresholds = (
         lambda: ReliabilityThreshold(maximum_rmse=-0.1),
         lambda: ReliabilityThreshold(maximum_rmse=float("nan")),
+        lambda: ReliabilityThreshold(maximum_rmse=True),
+        lambda: ReliabilityThreshold(maximum_rmse="0.1"),
         lambda: ReliabilityThreshold(
             maximum_rmse=0.1,
             maximum_relative_error=-0.1,
@@ -490,15 +551,30 @@ def _run_self_tests() -> None:
         ),
     )
 
-    for call in invalid_thresholds:
+    for constructor in invalid_thresholds:
         try:
-            call()
+            constructor()
         except ReliabilityThresholdError:
             pass
         else:
             raise AssertionError(
-                "Invalid reliability threshold was accepted."
+                "Un seuil invalide a été accepté."
             )
+
+    # 12. Vérification de la normalisation des seuils.
+    normalized = ReliabilityThreshold(
+        maximum_rmse=0.1,
+        maximum_relative_error=0.05,
+    )
+
+    assert isinstance(normalized.maximum_rmse, float)
+    assert isinstance(normalized.maximum_relative_error, float)
+
+    # 13. Les critères vérifiés et manquants sont disjoints.
+    assert not (
+        set(accepted.checked_criteria)
+        & set(accepted.missing_criteria)
+    )
 
 
 if __name__ == "__main__":

@@ -29,6 +29,7 @@ integration audit.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from numbers import Real
 from typing import Literal
 
 import numpy as np
@@ -52,8 +53,8 @@ class BipartiteDimensions:
 
     def __post_init__(self) -> None:
         if (
-            isinstance(self.d_a, bool)
-            or isinstance(self.d_b, bool)
+            isinstance(self.d_a, (bool, np.bool_))
+            or isinstance(self.d_b, (bool, np.bool_))
             or not isinstance(self.d_a, (int, np.integer))
             or not isinstance(self.d_b, (int, np.integer))
             or self.d_a < 1
@@ -69,7 +70,19 @@ class BipartiteDimensions:
 
 
 def _validate_tolerance(tolerance: float) -> float:
-    value = float(tolerance)
+    if isinstance(tolerance, (bool, np.bool_)) or not isinstance(
+        tolerance, Real
+    ):
+        raise MutualInformationError(
+            "Tolerance must be a real scalar."
+        )
+
+    try:
+        value = float(tolerance)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise MutualInformationError(
+            "Tolerance must be a finite real scalar."
+        ) from exc
 
     if not np.isfinite(value) or value <= 0.0:
         raise MutualInformationError(
@@ -79,6 +92,40 @@ def _validate_tolerance(tolerance: float) -> float:
     return value
 
 
+def _validate_log_base(base: float) -> tuple[float, float]:
+    """Return a validated logarithm base and its natural logarithm."""
+
+    if isinstance(base, (bool, np.bool_)) or not isinstance(base, Real):
+        raise MutualInformationError(
+            "Logarithm base must be a real scalar."
+        )
+
+    try:
+        value = float(base)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise MutualInformationError(
+            "Logarithm base must be finite, positive, and different from 1."
+        ) from exc
+
+    if not np.isfinite(value) or value <= 0.0 or value == 1.0:
+        raise MutualInformationError(
+            "Logarithm base must be finite, positive, and different from 1."
+        )
+
+    # log1p improves accuracy when the base is close to 1.
+    if abs(value - 1.0) < 0.5:
+        log_base = float(np.log1p(value - 1.0))
+    else:
+        log_base = float(np.log(value))
+
+    if not np.isfinite(log_base) or log_base == 0.0:
+        raise MutualInformationError(
+            "Logarithm base cannot be represented reliably."
+        )
+
+    return value, log_base
+
+
 def _as_complex_matrix(
     matrix: npt.ArrayLike,
     *,
@@ -86,7 +133,7 @@ def _as_complex_matrix(
 ) -> ComplexArray:
     try:
         result = np.asarray(matrix, dtype=np.complex128)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise MutualInformationError(
             f"{name} must be convertible to a complex matrix."
         ) from exc
@@ -94,6 +141,11 @@ def _as_complex_matrix(
     if result.ndim != 2 or result.shape[0] != result.shape[1]:
         raise MutualInformationError(
             f"{name} must be a square two-dimensional matrix."
+        )
+
+    if result.shape[0] == 0:
+        raise MutualInformationError(
+            f"{name} must not be empty."
         )
 
     if not np.all(np.isfinite(result)):
@@ -117,6 +169,7 @@ def validate_density_matrix(
     """
 
     tol = _validate_tolerance(tolerance)
+
     rho = _as_complex_matrix(
         density_matrix,
         name="Density matrix",
@@ -136,8 +189,8 @@ def validate_density_matrix(
 
     trace = np.trace(rho)
 
-    if abs(trace.imag) > tol or not np.isclose(
-        trace.real,
+    if abs(float(trace.imag)) > tol or not np.isclose(
+        float(trace.real),
         1.0,
         atol=tol,
         rtol=0.0,
@@ -162,6 +215,11 @@ def _validate_bipartite_state(
     *,
     tolerance: float,
 ) -> ComplexArray:
+    if not isinstance(dimensions, BipartiteDimensions):
+        raise MutualInformationError(
+            "Dimensions must be a BipartiteDimensions instance."
+        )
+
     rho = validate_density_matrix(
         density_matrix,
         tolerance=tolerance,
@@ -197,6 +255,7 @@ def partial_trace(
         )
 
     tol = _validate_tolerance(tolerance)
+
     rho = _validate_bipartite_state(
         density_matrix,
         dimensions,
@@ -232,11 +291,7 @@ def von_neumann_entropy(
     """
 
     tol = _validate_tolerance(tolerance)
-
-    if not np.isfinite(base) or base <= 0.0 or np.isclose(base, 1.0):
-        raise MutualInformationError(
-            "Logarithm base must be finite, positive, and different from 1."
-        )
+    _, log_base = _validate_log_base(base)
 
     rho = validate_density_matrix(
         density_matrix,
@@ -254,10 +309,17 @@ def von_neumann_entropy(
         )
 
     entropy = -np.sum(
-        positive * np.log(positive) / np.log(base)
+        positive * np.log(positive) / log_base
     )
 
-    return float(entropy)
+    result = float(entropy)
+
+    if not np.isfinite(result):
+        raise MutualInformationError(
+            "Von Neumann entropy is not finite."
+        )
+
+    return result
 
 
 def quantum_mutual_information(
@@ -278,6 +340,7 @@ def quantum_mutual_information(
     """
 
     tol = _validate_tolerance(tolerance)
+    _validate_log_base(base)
 
     rho_ab = _validate_bipartite_state(
         density_matrix,
@@ -319,14 +382,31 @@ def quantum_mutual_information(
 
     result = entropy_a + entropy_b - entropy_ab
 
-    # Small negative values may arise from floating-point round-off.
-    if result < 0.0 and abs(result) <= 100.0 * tol:
+    # The mutual information of a valid bipartite state is non-negative.
+    # Only a small scale-aware round-off residual is clipped.
+    numerical_scale = max(
+        1.0,
+        abs(entropy_a),
+        abs(entropy_b),
+        abs(entropy_ab),
+    )
+    roundoff_limit = (
+        100.0 * np.finfo(np.float64).eps * numerical_scale
+    )
+
+    if result < 0.0 and abs(result) <= roundoff_limit:
         result = 0.0
+
+    if not np.isfinite(result):
+        raise MutualInformationError(
+            "Computed mutual information is not finite."
+        )
 
     if result < 0.0:
         raise MutualInformationError(
-            "Computed mutual information is negative beyond numerical "
-            "tolerance. Check the state and numerical precision."
+            "Computed mutual information is negative beyond expected "
+            "floating-point round-off. Check the state and numerical "
+            "precision."
         )
 
     return float(result)

@@ -36,6 +36,7 @@ Une phase accumulée par évolution unitaire ne constitue pas,
 
 from __future__ import annotations
 
+from numbers import Real
 from typing import Literal
 
 import numpy as np
@@ -51,12 +52,19 @@ class PhaseEvolutionError(ValueError):
 
 
 def _finite_real(value: float, name: str) -> float:
-    """Convertit une valeur en réel fini."""
-    try:
-        result = float(value)
-    except (TypeError, ValueError) as exc:
+    """Convertit une valeur réelle en scalaire fini."""
+    if isinstance(value, (bool, np.bool_)) or not isinstance(
+        value, Real
+    ):
         raise PhaseEvolutionError(
             f"{name} doit être une valeur réelle."
+        )
+
+    try:
+        result = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise PhaseEvolutionError(
+            f"{name} doit être une valeur réelle finie."
         ) from exc
 
     if not np.isfinite(result):
@@ -84,7 +92,12 @@ def _as_complex_vector(
     name: str = "vector",
 ) -> ComplexVector:
     """Valide et copie un vecteur complexe fini."""
-    array = np.asarray(vector, dtype=np.complex128)
+    try:
+        array = np.asarray(vector, dtype=np.complex128)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise PhaseEvolutionError(
+            f"{name} doit être convertible en vecteur complexe."
+        ) from exc
 
     if array.ndim != 1:
         raise PhaseEvolutionError(
@@ -109,7 +122,12 @@ def _as_complex_matrix(
     name: str = "matrix",
 ) -> ComplexMatrix:
     """Valide et copie une matrice complexe finie."""
-    array = np.asarray(matrix, dtype=np.complex128)
+    try:
+        array = np.asarray(matrix, dtype=np.complex128)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise PhaseEvolutionError(
+            f"{name} doit être convertible en matrice complexe."
+        ) from exc
 
     if array.ndim != 2:
         raise PhaseEvolutionError(
@@ -140,16 +158,16 @@ def validate_state_vector(
 
         <psi|psi> = 1
     """
-    tolerance = _validate_tolerance(tolerance)
+    tol = _validate_tolerance(tolerance)
     vector = _as_complex_vector(state, "state")
 
     norm_squared = float(np.vdot(vector, vector).real)
 
-    if not np.isclose(
+    if not np.isfinite(norm_squared) or not np.isclose(
         norm_squared,
         1.0,
-        atol=tolerance,
-        rtol=tolerance,
+        atol=tol,
+        rtol=0.0,
     ):
         raise PhaseEvolutionError(
             "Le vecteur d'état doit être normalisé."
@@ -173,7 +191,8 @@ def validate_density_matrix(
 
     Une symétrisation limitée aux erreurs numériques est appliquée.
     """
-    tolerance = _validate_tolerance(tolerance)
+    tol = _validate_tolerance(tolerance)
+
     rho = _as_complex_matrix(
         density_matrix,
         "density_matrix",
@@ -184,12 +203,14 @@ def validate_density_matrix(
             "La matrice de densité doit être carrée."
         )
 
-    if not np.allclose(
-        rho,
-        rho.conj().T,
-        atol=tolerance,
-        rtol=tolerance,
-    ):
+    hermiticity_error = float(
+        np.linalg.norm(
+            rho - rho.conj().T,
+            ord="fro",
+        )
+    )
+
+    if not np.isfinite(hermiticity_error) or hermiticity_error > tol:
         raise PhaseEvolutionError(
             "La matrice de densité doit être hermitienne."
         )
@@ -198,24 +219,32 @@ def validate_density_matrix(
 
     trace = np.trace(rho)
 
-    if not np.isclose(
-        trace,
-        1.0,
-        atol=tolerance,
-        rtol=tolerance,
+    if (
+        abs(float(trace.imag)) > tol
+        or not np.isclose(
+            float(trace.real),
+            1.0,
+            atol=tol,
+            rtol=0.0,
+        )
     ):
         raise PhaseEvolutionError(
             "La trace de la matrice de densité doit être égale à 1."
         )
 
-    eigenvalues = np.linalg.eigvalsh(rho)
+    try:
+        eigenvalues = np.linalg.eigvalsh(rho)
+    except np.linalg.LinAlgError as exc:
+        raise PhaseEvolutionError(
+            "Le calcul des valeurs propres a échoué."
+        ) from exc
 
-    if float(np.min(eigenvalues)) < -tolerance:
+    if float(np.min(eigenvalues)) < -tol:
         raise PhaseEvolutionError(
             "La matrice de densité doit être positive semi-définie."
         )
 
-    return rho
+    return np.array(rho, dtype=np.complex128, copy=True)
 
 
 def global_phase_unitary(
@@ -229,8 +258,9 @@ def global_phase_unitary(
 
     Cette transformation ne modifie pas la matrice de densité.
     """
-    if isinstance(dimension, bool) or not isinstance(
-        dimension, (int, np.integer)
+    if (
+        isinstance(dimension, (bool, np.bool_))
+        or not isinstance(dimension, (int, np.integer))
     ):
         raise PhaseEvolutionError(
             "dimension doit être un entier."
@@ -259,7 +289,15 @@ def diagonal_phase_unitary(
 
     Chaque composante peut recevoir une phase distincte.
     """
-    phases_array = np.asarray(phases, dtype=np.float64)
+    try:
+        phases_array = np.asarray(
+            phases,
+            dtype=np.float64,
+        )
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise PhaseEvolutionError(
+            "phases doit être convertible en vecteur réel."
+        ) from exc
 
     if phases_array.ndim != 1 or phases_array.size == 0:
         raise PhaseEvolutionError(
@@ -271,9 +309,9 @@ def diagonal_phase_unitary(
             "Les phases doivent être finies."
         )
 
-    return np.diag(np.exp(1j * phases_array)).astype(
-        np.complex128
-    )
+    return np.diag(
+        np.exp(1j * phases_array)
+    ).astype(np.complex128)
 
 
 def qubit_phase_unitary(
@@ -320,7 +358,14 @@ def phase_from_frequency(
         "initial_phase",
     )
 
-    return initial + omega * elapsed
+    result = initial + omega * elapsed
+
+    if not np.isfinite(result):
+        raise PhaseEvolutionError(
+            "La phase calculée n'est pas finie."
+        )
+
+    return float(result)
 
 
 def evolve_state_vector(
@@ -333,9 +378,9 @@ def evolve_state_vector(
 
         |psi'> = U |psi>
     """
-    tolerance = _validate_tolerance(tolerance)
+    tol = _validate_tolerance(tolerance)
 
-    vector = validate_state_vector(state, tolerance)
+    vector = validate_state_vector(state, tol)
     operator = _as_complex_matrix(unitary, "unitary")
 
     dimension = vector.size
@@ -348,12 +393,14 @@ def evolve_state_vector(
 
     identity = np.eye(dimension, dtype=np.complex128)
 
-    if not np.allclose(
-        operator.conj().T @ operator,
-        identity,
-        atol=tolerance,
-        rtol=tolerance,
-    ):
+    unitary_error = float(
+        np.linalg.norm(
+            operator.conj().T @ operator - identity,
+            ord="fro",
+        )
+    )
+
+    if not np.isfinite(unitary_error) or unitary_error > tol:
         raise PhaseEvolutionError(
             "L'opérateur fourni n'est pas unitaire."
         )
@@ -362,11 +409,11 @@ def evolve_state_vector(
 
     norm_squared = float(np.vdot(evolved, evolved).real)
 
-    if not np.isclose(
+    if not np.isfinite(norm_squared) or not np.isclose(
         norm_squared,
         1.0,
-        atol=10.0 * tolerance,
-        rtol=10.0 * tolerance,
+        atol=10.0 * tol,
+        rtol=0.0,
     ):
         raise PhaseEvolutionError(
             "La transformation n'a pas préservé la norme."
@@ -387,12 +434,13 @@ def evolve_density_matrix(
 
     La trace n'est pas renormalisée artificiellement.
     """
-    tolerance = _validate_tolerance(tolerance)
+    tol = _validate_tolerance(tolerance)
 
     rho = validate_density_matrix(
         density_matrix,
-        tolerance,
+        tol,
     )
+
     operator = _as_complex_matrix(unitary, "unitary")
 
     dimension = rho.shape[0]
@@ -405,12 +453,14 @@ def evolve_density_matrix(
 
     identity = np.eye(dimension, dtype=np.complex128)
 
-    if not np.allclose(
-        operator.conj().T @ operator,
-        identity,
-        atol=tolerance,
-        rtol=tolerance,
-    ):
+    unitary_error = float(
+        np.linalg.norm(
+            operator.conj().T @ operator - identity,
+            ord="fro",
+        )
+    )
+
+    if not np.isfinite(unitary_error) or unitary_error > tol:
         raise PhaseEvolutionError(
             "L'opérateur fourni n'est pas unitaire."
         )
@@ -418,17 +468,25 @@ def evolve_density_matrix(
     evolved = operator @ rho @ operator.conj().T
     evolved = 0.5 * (evolved + evolved.conj().T)
 
-    if not np.isclose(
-        np.trace(evolved),
-        1.0,
-        atol=10.0 * tolerance,
-        rtol=10.0 * tolerance,
+    trace = np.trace(evolved)
+
+    if (
+        abs(float(trace.imag)) > 10.0 * tol
+        or not np.isclose(
+            float(trace.real),
+            1.0,
+            atol=10.0 * tol,
+            rtol=0.0,
+        )
     ):
         raise PhaseEvolutionError(
             "L'évolution n'a pas préservé la trace."
         )
 
-    return np.array(evolved, dtype=np.complex128, copy=True)
+    return validate_density_matrix(
+        evolved,
+        tolerance=max(tol, 100.0 * np.finfo(float).eps),
+    )
 
 
 def evolve_qubit_phase(
@@ -477,7 +535,7 @@ def evolve_bipartite_local_phase(
     Elle diffère d'une phase globale près de la convention
     symétrique utilisée par qubit_phase_unitary().
     """
-    tolerance = _validate_tolerance(tolerance)
+    tol = _validate_tolerance(tolerance)
     phase = _finite_real(phase, "phase")
 
     if subsystem not in ("A", "B"):
@@ -489,7 +547,7 @@ def evolve_bipartite_local_phase(
         not isinstance(dimensions, tuple)
         or len(dimensions) != 2
         or any(
-            isinstance(d, bool)
+            isinstance(d, (bool, np.bool_))
             or not isinstance(d, (int, np.integer))
             or d < 1
             for d in dimensions
@@ -504,7 +562,7 @@ def evolve_bipartite_local_phase(
 
     rho = validate_density_matrix(
         density_matrix,
-        tolerance,
+        tol,
     )
 
     if rho.shape != (
@@ -518,18 +576,21 @@ def evolve_bipartite_local_phase(
 
     if subsystem == "A":
         local_dimension = dimension_a
-        identity_b = np.eye(
+        identity_other = np.eye(
             dimension_b,
             dtype=np.complex128,
         )
     else:
         local_dimension = dimension_b
-        identity_b = np.eye(
+        identity_other = np.eye(
             dimension_a,
             dtype=np.complex128,
         )
 
-    phases = np.zeros(local_dimension, dtype=np.float64)
+    phases = np.zeros(
+        local_dimension,
+        dtype=np.float64,
+    )
 
     if local_dimension > 1:
         phases[1] = phase
@@ -539,18 +600,18 @@ def evolve_bipartite_local_phase(
     if subsystem == "A":
         full_unitary = np.kron(
             local_unitary,
-            identity_b,
+            identity_other,
         )
     else:
         full_unitary = np.kron(
-            identity_b,
+            identity_other,
             local_unitary,
         )
 
     return evolve_density_matrix(
         rho,
         full_unitary,
-        tolerance,
+        tol,
     )
 
 
@@ -615,7 +676,7 @@ def phase_coherence(
         (column, "column"),
     ):
         if (
-            isinstance(index, bool)
+            isinstance(index, (bool, np.bool_))
             or not isinstance(index, (int, np.integer))
             or not 0 <= index < dimension
         ):
@@ -717,7 +778,7 @@ def run_self_tests() -> None:
 
     assert np.isclose(accumulated, 6.5)
 
-    # Phase locale sur le sous-système A d'un état bipartite.
+    # Phase locale sur le sous-système A.
     bell_state = np.array(
         [1.0, 0.0, 0.0, 1.0],
         dtype=np.complex128,
@@ -743,10 +804,23 @@ def run_self_tests() -> None:
         atol=tolerance,
     )
 
-    # Une évolution unitaire locale préserve la pureté globale.
     assert np.allclose(
         np.linalg.eigvalsh(local_evolved),
         np.linalg.eigvalsh(bell_rho),
+        atol=tolerance,
+    )
+
+    # Évolution unitaire d'un état mixte.
+    mixed_state = np.eye(2, dtype=np.complex128) / 2.0
+
+    mixed_evolved = evolve_qubit_phase(
+        mixed_state,
+        phase,
+    )
+
+    assert np.allclose(
+        mixed_evolved,
+        mixed_state,
         atol=tolerance,
     )
 
@@ -792,6 +866,17 @@ def run_self_tests() -> None:
         raise AssertionError(
             "Une dimension bipartite incorrecte aurait dû être rejetée."
         )
+
+    # Rejet des booléens comme valeurs physiques.
+    for invalid_value in (True, np.bool_(False)):
+        try:
+            _finite_real(invalid_value, "test")
+        except PhaseEvolutionError:
+            pass
+        else:
+            raise AssertionError(
+                "Une valeur booléenne aurait dû être rejetée."
+            )
 
 
 if __name__ == "__main__":

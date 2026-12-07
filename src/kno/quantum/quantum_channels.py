@@ -2,53 +2,54 @@
 """
 Quantum channels for bipartite photon states.
 
-This module implements idealized finite-dimensional quantum channels
-using Kraus operators. It separates mathematical channel operations
-from their physical implementation.
+This module implements finite-dimensional CPTP quantum channels
+using Kraus operators.
 
 Implemented
 -----------
+- Density-matrix validation;
 - Kraus-operator validation;
-- completely positive trace-preserving (CPTP) channels;
-- general channel application;
-- unitary channels;
-- qubit depolarizing channels;
-- qubit dephasing channels;
-- qubit amplitude-damping channels;
-- local channels acting on subsystem A or B of A ⊗ B.
+- Immutable QuantumChannel objects;
+- General Kraus-channel application;
+- Unitary channels;
+- Qubit depolarizing channels;
+- Qubit phase-flip dephasing channels;
+- Qubit amplitude-damping channels;
+- Local channels on subsystems A and B of A ⊗ B.
 
 Not implemented
 ---------------
-- gravitationally induced decoherence;
-- propagation through curved spacetime;
-- detector noise;
-- experimental calibration;
-- communication-capacity optimization.
+- Gravitationally induced decoherence;
+- Curved-spacetime propagation;
+- Detector noise;
+- Experimental calibration;
+- Communication-capacity optimization.
 
 Conventions
 -----------
-- Density matrices use the computational basis.
-- Bipartite tensor ordering is A ⊗ B.
-- Channels act as
+Density matrices use the computational basis.
+Bipartite ordering is A ⊗ B.
 
-      E(rho) = sum_k K_k rho K_k†
+Kraus representation:
+    E(rho) = sum_k K_k rho K_k†
 
-- Trace preservation requires
+Trace preservation:
+    sum_k K_k† K_k = I
 
-      sum_k K_k† K_k = I
+Qubit depolarization:
+    E(rho) = (1-p) rho + p I/2
 
-- Depolarizing parameter p uses
+Phase-flip dephasing:
+    E(rho) = (1-p) rho + p Z rho Z
 
-      E(rho) = (1-p) rho + p I/d
-
-- Dephasing parameter p uses
-
-      E(rho) = (1-p) rho + p Z rho Z
+Amplitude damping:
+    |0> is the ground state.
+    |1> is the excited state.
 
 Numerical policy
 ----------------
-Tolerance controls numerical validation. Small positive eigenvalues
-are retained. Small negative eigenvalues within tolerance are accepted
+Tolerance controls numerical validation.
+Small negative eigenvalues within tolerance are accepted
 as numerical round-off.
 
 All implemented channels are trace-preserving.
@@ -69,7 +70,7 @@ Subsystem = Literal["A", "B"]
 
 
 class QuantumChannelError(ValueError):
-    """Raised when a quantum channel or its input is mathematically invalid."""
+    """Raised when a quantum channel or its input is invalid."""
 
 
 def _as_complex_matrix(
@@ -77,7 +78,7 @@ def _as_complex_matrix(
     *,
     name: str,
 ) -> Array:
-    """Return a finite complex matrix copy."""
+    """Return a finite, independent complex matrix."""
     try:
         matrix = np.asarray(value, dtype=np.complex128)
     except (TypeError, ValueError, OverflowError) as exc:
@@ -99,17 +100,22 @@ def _as_complex_matrix(
 
 
 def _immutable_complex_matrix(matrix: Array) -> Array:
-    """Return a complex matrix backed by an immutable bytes buffer."""
-    contiguous = np.ascontiguousarray(matrix, dtype=np.complex128)
-    immutable_buffer = contiguous.tobytes(order="C")
+    """Return a matrix backed by an immutable bytes buffer."""
+    contiguous = np.ascontiguousarray(
+        matrix,
+        dtype=np.complex128,
+    )
+
+    buffer = contiguous.tobytes(order="C")
+
     return np.frombuffer(
-        immutable_buffer,
+        buffer,
         dtype=np.complex128,
     ).reshape(contiguous.shape)
 
 
 def _validate_tolerance(tolerance: float) -> float:
-    """Validate a positive finite real numerical tolerance."""
+    """Validate a positive finite real tolerance."""
     if (
         isinstance(tolerance, (bool, np.bool_))
         or not isinstance(tolerance, Real)
@@ -138,7 +144,7 @@ def _validate_probability(
     *,
     name: str = "probability",
 ) -> float:
-    """Validate a probability in the closed interval [0, 1]."""
+    """Validate a real probability in [0, 1]."""
     if (
         isinstance(probability, (bool, np.bool_))
         or not isinstance(probability, Real)
@@ -163,8 +169,8 @@ def _validate_probability(
 
 
 def _validate_subsystem(subsystem: str) -> Subsystem:
-    """Validate and return a local subsystem identifier."""
-    if subsystem not in ("A", "B"):
+    """Validate a local subsystem identifier."""
+    if not isinstance(subsystem, str) or subsystem not in ("A", "B"):
         raise QuantumChannelError(
             "Subsystem must be 'A' or 'B'."
         )
@@ -199,14 +205,16 @@ def _validate_density_matrix(
         np.linalg.norm(rho - rho.conj().T, ord="fro")
     )
 
-    if not np.isfinite(hermiticity_error) or hermiticity_error > tol:
+    if (
+        not np.isfinite(hermiticity_error)
+        or hermiticity_error > tol
+    ):
         raise QuantumChannelError(
             "Density matrix is not Hermitian: "
             f"error={hermiticity_error:.3e}."
         )
 
-    rho = 0.5 * (rho + rho.conj().T)
-
+    # Check the original trace before Hermitian symmetrization.
     trace = np.trace(rho)
 
     if (
@@ -217,6 +225,9 @@ def _validate_density_matrix(
             f"Density matrix must have unit trace; found {trace}."
         )
 
+    # Remove only Hermiticity deviations already accepted as round-off.
+    rho = 0.5 * (rho + rho.conj().T)
+
     try:
         eigenvalues = np.linalg.eigvalsh(rho)
     except np.linalg.LinAlgError as exc:
@@ -226,7 +237,10 @@ def _validate_density_matrix(
 
     minimum_eigenvalue = float(eigenvalues.min())
 
-    if minimum_eigenvalue < -tol:
+    if (
+        not np.isfinite(minimum_eigenvalue)
+        or minimum_eigenvalue < -tol
+    ):
         raise QuantumChannelError(
             "Density matrix is not positive semidefinite: "
             f"minimum eigenvalue={minimum_eigenvalue:.3e}."
@@ -240,14 +254,14 @@ def _validate_kraus_operators(
     *,
     tolerance: float,
 ) -> tuple[Array, ...]:
-    """Validate a square trace-preserving Kraus representation."""
+    """Validate square Kraus operators and trace preservation."""
     tol = _validate_tolerance(tolerance)
 
     try:
         operators_input = tuple(kraus_operators)
     except (TypeError, ValueError) as exc:
         raise QuantumChannelError(
-            "kraus_operators must be a non-empty sequence."
+            "kraus_operators must be a non-empty iterable."
         ) from exc
 
     if not operators_input:
@@ -265,20 +279,25 @@ def _validate_kraus_operators(
 
     dimension = operators[0].shape[0]
 
-    if dimension < 1 or operators[0].shape[1] != dimension:
+    if (
+        dimension < 1
+        or operators[0].shape[1] != dimension
+    ):
         raise QuantumChannelError(
             "Kraus operators must be non-empty square matrices."
         )
 
+    expected_shape = (dimension, dimension)
+
     for index, operator in enumerate(operators):
-        if operator.shape != (dimension, dimension):
+        if operator.shape != expected_shape:
             raise QuantumChannelError(
                 f"Kraus operator {index} has shape {operator.shape}; "
-                f"expected {(dimension, dimension)}."
+                f"expected {expected_shape}."
             )
 
     completeness = np.zeros(
-        (dimension, dimension),
+        expected_shape,
         dtype=np.complex128,
     )
 
@@ -299,7 +318,10 @@ def _validate_kraus_operators(
         np.linalg.norm(completeness - identity, ord="fro")
     )
 
-    if not np.isfinite(completeness_error) or completeness_error > tol:
+    if (
+        not np.isfinite(completeness_error)
+        or completeness_error > tol
+    ):
         raise QuantumChannelError(
             "Kraus operators are not trace-preserving: "
             f"completeness error={completeness_error:.3e}."
@@ -313,8 +335,11 @@ def _is_unitary(
     *,
     tolerance: float,
 ) -> bool:
-    """Return whether a square matrix is unitary within tolerance."""
-    if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1]:
+    """Return whether a matrix is unitary within tolerance."""
+    if (
+        matrix.ndim != 2
+        or matrix.shape[0] != matrix.shape[1]
+    ):
         return False
 
     identity = np.eye(
@@ -327,15 +352,17 @@ def _is_unitary(
         ord="fro",
     )
 
-    return bool(np.isfinite(error) and error <= tolerance)
+    return bool(
+        np.isfinite(error) and error <= tolerance
+    )
 
 
 @dataclass(frozen=True, slots=True, init=False)
 class QuantumChannel:
     """Validated finite-dimensional CPTP quantum channel.
 
-    The Kraus operators are stored as read-only arrays. The public
-    property returns defensive copies.
+    Internal Kraus operators and public defensive copies are backed
+    by immutable bytes buffers.
     """
 
     dimension: int
@@ -354,33 +381,37 @@ class QuantumChannel:
             tolerance=tol,
         )
 
-        frozen_operators = [
+        frozen_operators = tuple(
             _immutable_complex_matrix(operator)
             for operator in operators
-        ]
+        )
 
         object.__setattr__(
             self,
             "dimension",
             operators[0].shape[0],
         )
-        object.__setattr__(self, "tolerance", tol)
+        object.__setattr__(
+            self,
+            "tolerance",
+            tol,
+        )
         object.__setattr__(
             self,
             "_kraus_operators",
-            tuple(frozen_operators),
+            frozen_operators,
         )
 
     @property
     def kraus_operators(self) -> tuple[Array, ...]:
-        """Return independent read-only copies of the Kraus operators."""
+        """Return independent immutable copies of the Kraus operators."""
         return tuple(
             _immutable_complex_matrix(operator)
             for operator in self._kraus_operators
         )
 
     def apply(self, density_matrix: npt.ArrayLike) -> Array:
-        """Apply this channel to a validated density matrix."""
+        """Apply this channel to a density matrix."""
         return apply_kraus_channel(
             density_matrix,
             self._kraus_operators,
@@ -393,7 +424,7 @@ def apply_kraus_channel(
     kraus_operators: Sequence[npt.ArrayLike],
     tolerance: float = 1e-10,
 ) -> Array:
-    """Apply a trace-preserving Kraus channel to a density matrix."""
+    """Apply a trace-preserving Kraus channel."""
     tol = _validate_tolerance(tolerance)
 
     rho = _validate_density_matrix(
@@ -408,8 +439,8 @@ def apply_kraus_channel(
 
     if rho.shape != operators[0].shape:
         raise QuantumChannelError(
-            f"Density matrix shape {rho.shape} is incompatible with "
-            f"Kraus dimension {operators[0].shape}."
+            f"Density matrix shape {rho.shape} is incompatible "
+            f"with Kraus dimension {operators[0].shape}."
         )
 
     result = np.zeros_like(rho)
@@ -419,7 +450,10 @@ def apply_kraus_channel(
 
     return _validate_density_matrix(
         result,
-        tolerance=max(tol, 100.0 * np.finfo(float).eps),
+        tolerance=max(
+            tol,
+            100.0 * np.finfo(float).eps,
+        ),
     )
 
 
@@ -428,7 +462,7 @@ def unitary_channel(
     unitary: npt.ArrayLike,
     tolerance: float = 1e-10,
 ) -> Array:
-    """Apply the unitary channel rho -> U rho U†."""
+    """Apply rho -> U rho U†."""
     tol = _validate_tolerance(tolerance)
 
     matrix = _as_complex_matrix(
@@ -453,35 +487,8 @@ def unitary_channel(
     )
 
 
-def depolarizing_channel(
-    density_matrix: npt.ArrayLike,
-    probability: float,
-    tolerance: float = 1e-10,
-) -> Array:
-    """Apply the qubit depolarizing channel.
-
-    Definition:
-
-        E(rho) = (1-p) rho + p I/2
-
-    The input must be a 2x2 density matrix.
-    """
-    p = _validate_probability(
-        probability,
-        name="depolarizing probability",
-    )
-    tol = _validate_tolerance(tolerance)
-
-    rho = _validate_density_matrix(
-        density_matrix,
-        tolerance=tol,
-    )
-
-    if rho.shape != (2, 2):
-        raise QuantumChannelError(
-            "Depolarizing channel currently requires a qubit state."
-        )
-
+def _qubit_pauli_matrices() -> tuple[Array, Array, Array, Array]:
+    """Return I, X, Y and Z for a qubit."""
     identity = np.eye(2, dtype=np.complex128)
 
     pauli_x = np.array(
@@ -499,97 +506,40 @@ def depolarizing_channel(
         dtype=np.complex128,
     )
 
-    kraus = [
+    return identity, pauli_x, pauli_y, pauli_z
+
+
+def _depolarizing_kraus(probability: float) -> tuple[Array, ...]:
+    """Construct qubit depolarizing Kraus operators."""
+    identity, pauli_x, pauli_y, pauli_z = _qubit_pauli_matrices()
+
+    p = probability
+
+    return (
         np.sqrt(1.0 - 3.0 * p / 4.0) * identity,
         np.sqrt(p / 4.0) * pauli_x,
         np.sqrt(p / 4.0) * pauli_y,
         np.sqrt(p / 4.0) * pauli_z,
-    ]
-
-    return apply_kraus_channel(
-        rho,
-        kraus,
-        tolerance=tol,
     )
 
 
-def dephasing_channel(
-    density_matrix: npt.ArrayLike,
-    probability: float,
-    tolerance: float = 1e-10,
-) -> Array:
-    """Apply a qubit phase-flip dephasing channel.
+def _dephasing_kraus(probability: float) -> tuple[Array, ...]:
+    """Construct qubit phase-flip Kraus operators."""
+    identity, _, _, sigma_z = _qubit_pauli_matrices()
 
-    Definition:
+    p = probability
 
-        E(rho) = (1-p) rho + p Z rho Z
-
-    The off-diagonal elements are multiplied by (1-2p).
-    """
-    p = _validate_probability(
-        probability,
-        name="dephasing probability",
-    )
-    tol = _validate_tolerance(tolerance)
-
-    rho = _validate_density_matrix(
-        density_matrix,
-        tolerance=tol,
-    )
-
-    if rho.shape != (2, 2):
-        raise QuantumChannelError(
-            "Dephasing channel currently requires a qubit state."
-        )
-
-    identity = np.eye(2, dtype=np.complex128)
-
-    sigma_z = np.array(
-        [[1, 0], [0, -1]],
-        dtype=np.complex128,
-    )
-
-    kraus = [
+    return (
         np.sqrt(1.0 - p) * identity,
         np.sqrt(p) * sigma_z,
-    ]
-
-    return apply_kraus_channel(
-        rho,
-        kraus,
-        tolerance=tol,
     )
 
 
-def amplitude_damping_channel(
-    density_matrix: npt.ArrayLike,
+def _amplitude_damping_kraus(
     probability: float,
-    tolerance: float = 1e-10,
-) -> Array:
-    """Apply the standard zero-temperature qubit amplitude-damping channel.
-
-    The computational basis convention is:
-
-        |0> = ground state
-        |1> = excited state
-
-    The parameter gamma is the probability of decay from |1> to |0>.
-    """
-    gamma = _validate_probability(
-        probability,
-        name="amplitude-damping probability",
-    )
-    tol = _validate_tolerance(tolerance)
-
-    rho = _validate_density_matrix(
-        density_matrix,
-        tolerance=tol,
-    )
-
-    if rho.shape != (2, 2):
-        raise QuantumChannelError(
-            "Amplitude damping currently requires a qubit state."
-        )
+) -> tuple[Array, Array]:
+    """Construct zero-temperature amplitude-damping Kraus operators."""
+    gamma = probability
 
     k0 = np.array(
         [
@@ -607,9 +557,111 @@ def amplitude_damping_channel(
         dtype=np.complex128,
     )
 
+    return k0, k1
+
+
+def depolarizing_channel(
+    density_matrix: npt.ArrayLike,
+    probability: float,
+    tolerance: float = 1e-10,
+) -> Array:
+    """Apply the qubit depolarizing channel.
+
+    E(rho) = (1-p) rho + p I/2.
+
+    The input must be a 2x2 density matrix.
+    """
+    p = _validate_probability(
+        probability,
+        name="depolarizing probability",
+    )
+
+    tol = _validate_tolerance(tolerance)
+
+    rho = _validate_density_matrix(
+        density_matrix,
+        tolerance=tol,
+    )
+
+    if rho.shape != (2, 2):
+        raise QuantumChannelError(
+            "Depolarizing channel requires a qubit state (2x2)."
+        )
+
     return apply_kraus_channel(
         rho,
-        [k0, k1],
+        _depolarizing_kraus(p),
+        tolerance=tol,
+    )
+
+
+def dephasing_channel(
+    density_matrix: npt.ArrayLike,
+    probability: float,
+    tolerance: float = 1e-10,
+) -> Array:
+    """Apply the qubit phase-flip dephasing channel.
+
+    E(rho) = (1-p) rho + p Z rho Z.
+
+    The off-diagonal elements are multiplied by (1-2p).
+    """
+    p = _validate_probability(
+        probability,
+        name="dephasing probability",
+    )
+
+    tol = _validate_tolerance(tolerance)
+
+    rho = _validate_density_matrix(
+        density_matrix,
+        tolerance=tol,
+    )
+
+    if rho.shape != (2, 2):
+        raise QuantumChannelError(
+            "Dephasing channel requires a qubit state (2x2)."
+        )
+
+    return apply_kraus_channel(
+        rho,
+        _dephasing_kraus(p),
+        tolerance=tol,
+    )
+
+
+def amplitude_damping_channel(
+    density_matrix: npt.ArrayLike,
+    probability: float,
+    tolerance: float = 1e-10,
+) -> Array:
+    """Apply zero-temperature qubit amplitude damping.
+
+    |0> is the ground state.
+    |1> is the excited state.
+
+    The probability is the decay probability from |1> to |0>.
+    """
+    gamma = _validate_probability(
+        probability,
+        name="amplitude-damping probability",
+    )
+
+    tol = _validate_tolerance(tolerance)
+
+    rho = _validate_density_matrix(
+        density_matrix,
+        tolerance=tol,
+    )
+
+    if rho.shape != (2, 2):
+        raise QuantumChannelError(
+            "Amplitude damping requires a qubit state (2x2)."
+        )
+
+    return apply_kraus_channel(
+        rho,
+        _amplitude_damping_kraus(gamma),
         tolerance=tol,
     )
 
@@ -620,17 +672,12 @@ def apply_local_channel(
     subsystem: Subsystem,
     tolerance: float = 1e-10,
 ) -> Array:
-    """Apply a local qubit channel to subsystem A or B of A ⊗ B.
+    """Apply a local qubit channel to A or B of A ⊗ B.
 
-    The joint input is a 4x4 density matrix.
+    The joint density matrix must be 4x4.
 
-    For subsystem A:
-
-        K_local = K ⊗ I
-
-    For subsystem B:
-
-        K_local = I ⊗ K
+    For A: K_local = K ⊗ I.
+    For B: K_local = I ⊗ K.
     """
     tol = _validate_tolerance(tolerance)
     subsystem = _validate_subsystem(subsystem)
@@ -681,39 +728,15 @@ def apply_local_depolarizing_channel(
     subsystem: Subsystem,
     tolerance: float = 1e-10,
 ) -> Array:
-    """Apply the qubit depolarizing channel locally to A or B."""
+    """Apply qubit depolarization locally to A or B."""
     p = _validate_probability(
         probability,
         name="depolarizing probability",
     )
 
-    identity = np.eye(2, dtype=np.complex128)
-
-    pauli_x = np.array(
-        [[0, 1], [1, 0]],
-        dtype=np.complex128,
-    )
-
-    pauli_y = np.array(
-        [[0, -1j], [1j, 0]],
-        dtype=np.complex128,
-    )
-
-    pauli_z = np.array(
-        [[1, 0], [0, -1]],
-        dtype=np.complex128,
-    )
-
-    kraus = [
-        np.sqrt(1.0 - 3.0 * p / 4.0) * identity,
-        np.sqrt(p / 4.0) * pauli_x,
-        np.sqrt(p / 4.0) * pauli_y,
-        np.sqrt(p / 4.0) * pauli_z,
-    ]
-
     return apply_local_channel(
         density_matrix,
-        kraus,
+        _depolarizing_kraus(p),
         subsystem=subsystem,
         tolerance=tolerance,
     )
@@ -725,27 +748,15 @@ def apply_local_dephasing_channel(
     subsystem: Subsystem,
     tolerance: float = 1e-10,
 ) -> Array:
-    """Apply the qubit phase-flip channel locally to A or B."""
+    """Apply phase-flip dephasing locally to A or B."""
     p = _validate_probability(
         probability,
         name="dephasing probability",
     )
 
-    identity = np.eye(2, dtype=np.complex128)
-
-    sigma_z = np.array(
-        [[1, 0], [0, -1]],
-        dtype=np.complex128,
-    )
-
-    kraus = [
-        np.sqrt(1.0 - p) * identity,
-        np.sqrt(p) * sigma_z,
-    ]
-
     return apply_local_channel(
         density_matrix,
-        kraus,
+        _dephasing_kraus(p),
         subsystem=subsystem,
         tolerance=tolerance,
     )
@@ -763,25 +774,9 @@ def apply_local_amplitude_damping_channel(
         name="amplitude-damping probability",
     )
 
-    k0 = np.array(
-        [
-            [1.0, 0.0],
-            [0.0, np.sqrt(1.0 - gamma)],
-        ],
-        dtype=np.complex128,
-    )
-
-    k1 = np.array(
-        [
-            [0.0, np.sqrt(gamma)],
-            [0.0, 0.0],
-        ],
-        dtype=np.complex128,
-    )
-
     return apply_local_channel(
         density_matrix,
-        [k0, k1],
+        _amplitude_damping_kraus(gamma),
         subsystem=subsystem,
         tolerance=tolerance,
     )
@@ -825,7 +820,7 @@ def _run_self_tests() -> None:
         atol=tolerance,
     )
 
-    # Dephasing removes coherence at p=0.5.
+    # Dephasing at p=0.5 removes coherence.
     plus = np.array(
         [1.0, 1.0],
         dtype=np.complex128,
@@ -857,6 +852,35 @@ def _run_self_tests() -> None:
         atol=tolerance,
     )
 
+    # Immutable Kraus storage.
+    exposed = channel.kraus_operators[0]
+
+    assert not exposed.flags.writeable
+
+    try:
+        exposed.setflags(write=True)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(
+            "Kraus operator write protection can be disabled."
+        )
+
+    try:
+        exposed[0, 0] = 9
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(
+            "Kraus operator mutation was accepted."
+        )
+
+    assert channel.kraus_operators[0][0, 0] == 1
+
+    second_exposed = channel.kraus_operators[0]
+
+    assert not np.shares_memory(exposed, second_exposed)
+
     # Bell state |Phi+>.
     bell = np.array(
         [1.0, 0.0, 0.0, 1.0],
@@ -865,7 +889,7 @@ def _run_self_tests() -> None:
 
     rho_bell = np.outer(bell, bell.conj())
 
-    # Local phase flip on A transforms Phi+ into Phi-.
+    # Phase flip on A transforms Phi+ into Phi-.
     phi_minus = np.array(
         [1.0, 0.0, 0.0, -1.0],
         dtype=np.complex128,
@@ -917,7 +941,10 @@ def _run_self_tests() -> None:
         dtype=np.complex128,
     )
 
-    expected_01 = np.outer(ket_01, ket_01.conj())
+    expected_01 = np.outer(
+        ket_01,
+        ket_01.conj(),
+    )
 
     assert_allclose(
         apply_local_amplitude_damping_channel(
@@ -935,7 +962,10 @@ def _run_self_tests() -> None:
         dtype=np.complex128,
     )
 
-    expected_10 = np.outer(ket_10, ket_10.conj())
+    expected_10 = np.outer(
+        ket_10,
+        ket_10.conj(),
+    )
 
     assert_allclose(
         apply_local_amplitude_damping_channel(
@@ -947,7 +977,7 @@ def _run_self_tests() -> None:
         atol=tolerance,
     )
 
-    # Trace and Hermiticity after local channels.
+    # Trace, Hermiticity and positivity after local channels.
     for subsystem in ("A", "B"):
         output = apply_local_dephasing_channel(
             rho_bell,
@@ -992,9 +1022,33 @@ def _run_self_tests() -> None:
             "A non-unit-trace density matrix was accepted."
         )
 
+    # Reject non-Hermitian density matrix with imaginary trace.
+    invalid_trace = np.array(
+        [
+            [0.5 + 1e-5j, 0.0],
+            [0.0, 0.5],
+        ],
+        dtype=np.complex128,
+    )
+
+    try:
+        _validate_density_matrix(
+            invalid_trace,
+            tolerance=tolerance,
+        )
+    except QuantumChannelError:
+        pass
+    else:
+        raise AssertionError(
+            "A density matrix with an invalid complex trace was accepted."
+        )
+
     # Reject non-unitary operator.
     try:
-        unitary_channel(rho_0, np.diag([1.0, 2.0]))
+        unitary_channel(
+            rho_0,
+            np.diag([1.0, 2.0]),
+        )
     except QuantumChannelError:
         pass
     else:
@@ -1002,7 +1056,7 @@ def _run_self_tests() -> None:
             "A non-unitary operator was accepted."
         )
 
-    # Reject boolean probability and tolerance.
+    # Reject boolean probability.
     for invalid_probability in (True, np.bool_(False)):
         try:
             _validate_probability(invalid_probability)
@@ -1013,6 +1067,7 @@ def _run_self_tests() -> None:
                 "A boolean probability was accepted."
             )
 
+    # Reject boolean tolerance.
     try:
         _validate_tolerance(np.bool_(True))
     except QuantumChannelError:
@@ -1041,4 +1096,3 @@ def _run_self_tests() -> None:
 
 if __name__ == "__main__":
     _run_self_tests()
-

@@ -41,7 +41,10 @@ def _as_complex_array(value: npt.ArrayLike, *, name: str) -> Array:
 
 
 def _validate_tolerance(tolerance: float) -> float:
-    if isinstance(tolerance, bool) or not np.isscalar(tolerance):
+    if (
+        isinstance(tolerance, (bool, np.bool_))
+        or not isinstance(tolerance, (int, float, np.integer, np.floating))
+    ):
         raise TypeError("tolerance must be a positive finite real number.")
     tolerance = float(tolerance)
     if not np.isfinite(tolerance) or tolerance <= 0.0:
@@ -299,10 +302,13 @@ def von_neumann_entropy(
     contribute zero by continuity.
     """
     eigenvalues = _validated_spectrum(density_matrix, tolerance)
-    positive = eigenvalues[eigenvalues > 0.0]
+    total = float(np.sum(eigenvalues))
 
-    if positive.size == 0:
+    if not np.isfinite(total) or total <= 0.0:
         return 0.0
+
+    probabilities = eigenvalues / total
+    positive = probabilities[probabilities > 0.0]
 
     return float(-np.sum(positive * np.log2(positive)))
 

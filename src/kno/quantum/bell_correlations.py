@@ -1,5 +1,7 @@
 
 """
+bell_correlations.py
+
 Bell correlations and CHSH inequality for bipartite quantum states.
 
 The module computes correlation functions for local projective measurements
@@ -33,6 +35,7 @@ spacetime-dependent measurement settings, or experimental noise.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from numbers import Real
 
 import numpy as np
 import numpy.typing as npt
@@ -77,15 +80,25 @@ class CHSHResult:
     absolute_value: float
     local_bound: float
     quantum_bound: float
+    tolerance: float = 1e-10
 
     @property
     def violates_local_bound(self) -> bool:
-        """Whether the evaluated configuration exceeds the local bound."""
-
-        return self.absolute_value > self.local_bound
+        """
+        Whether the evaluated configuration exceeds the local bound
+        by more than the numerical tolerance.
+        """
+        return self.absolute_value > self.local_bound + self.tolerance
 
 
 def _validate_tolerance(tolerance: float) -> float:
+    if isinstance(tolerance, (bool, np.bool_)) or not isinstance(
+        tolerance, Real
+    ):
+        raise BellCorrelationError(
+            "Tolerance must be a real number."
+        )
+
     value = float(tolerance)
 
     if not np.isfinite(value) or value <= 0.0:
@@ -107,7 +120,7 @@ def validate_two_qubit_density_matrix(
 
     try:
         rho = np.asarray(density_matrix, dtype=np.complex128)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise BellCorrelationError(
             "Density matrix must be convertible to a complex array."
         ) from exc
@@ -148,7 +161,12 @@ def validate_two_qubit_density_matrix(
             "Density matrix must have unit trace."
         )
 
-    eigenvalues = np.linalg.eigvalsh(rho)
+    try:
+        eigenvalues = np.linalg.eigvalsh(rho)
+    except np.linalg.LinAlgError as exc:
+        raise BellCorrelationError(
+            "Density matrix eigendecomposition failed."
+        ) from exc
 
     if float(np.min(eigenvalues)) < -tol:
         raise BellCorrelationError(
@@ -169,16 +187,33 @@ def _validate_direction(
     tol = _validate_tolerance(tolerance)
 
     try:
-        vector = np.asarray(direction, dtype=np.float64)
+        raw = np.asarray(direction)
     except (TypeError, ValueError) as exc:
         raise BellCorrelationError(
             f"{name} must be a real three-dimensional vector."
         ) from exc
 
-    if vector.shape != (3,):
+    if raw.shape != (3,):
         raise BellCorrelationError(
             f"{name} must have shape (3,)."
         )
+
+    if np.iscomplexobj(raw):
+        raise BellCorrelationError(
+            f"{name} must contain real values."
+        )
+
+    if np.issubdtype(raw.dtype, np.bool_):
+        raise BellCorrelationError(
+            f"{name} must not contain boolean values."
+        )
+
+    try:
+        vector = np.asarray(raw, dtype=np.float64)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise BellCorrelationError(
+            f"{name} must contain real numerical values."
+        ) from exc
 
     if not np.all(np.isfinite(vector)):
         raise BellCorrelationError(
@@ -187,7 +222,12 @@ def _validate_direction(
 
     norm = float(np.linalg.norm(vector))
 
-    if not np.isclose(norm, 1.0, atol=tol, rtol=0.0):
+    if not np.isfinite(norm) or not np.isclose(
+        norm,
+        1.0,
+        atol=tol,
+        rtol=0.0,
+    ):
         raise BellCorrelationError(
             f"{name} must be a unit vector; received norm {norm}."
         )
@@ -322,6 +362,13 @@ def chsh_value(
 
     absolute = abs(signed)
 
+    quantum_bound = 2.0 * np.sqrt(2.0)
+
+    if absolute > quantum_bound + 100.0 * tol:
+        raise BellCorrelationError(
+            "Computed CHSH value exceeds the Tsirelson bound."
+        )
+
     return CHSHResult(
         correlations=(
             e_ab,
@@ -332,7 +379,8 @@ def chsh_value(
         signed_value=float(signed),
         absolute_value=float(absolute),
         local_bound=2.0,
-        quantum_bound=float(2.0 * np.sqrt(2.0)),
+        quantum_bound=float(quantum_bound),
+        tolerance=tol,
     )
 
 
@@ -342,7 +390,9 @@ def correlation_tensor(
     tolerance: float = 1e-10,
 ) -> RealArray:
     """
-    Return the 3x3 correlation tensor T_ij = Tr[rho (sigma_i tensor sigma_j)].
+    Return the 3x3 correlation tensor:
+
+        T_ij = Tr[rho (sigma_i tensor sigma_j)].
     """
 
     tol = _validate_tolerance(tolerance)
@@ -364,7 +414,14 @@ def correlation_tensor(
                     "imaginary component."
                 )
 
-            tensor[i, j] = float(value.real)
+            result = float(value.real)
+
+            if abs(result) > 1.0 + 100.0 * tol:
+                raise BellCorrelationError(
+                    "Correlation tensor entry lies outside [-1, 1]."
+                )
+
+            tensor[i, j] = np.clip(result, -1.0, 1.0)
 
     return tensor
 
@@ -375,17 +432,14 @@ def maximal_chsh_value(
     tolerance: float = 1e-10,
 ) -> float:
     """
-    Compute the maximal CHSH value over projective qubit measurements.
+    Compute the maximal absolute CHSH value over projective qubit
+    measurements.
 
-    For a two-qubit state, the Horodecki criterion gives
+    Horodecki criterion:
 
         S_max = 2 sqrt(u_1 + u_2),
 
     where u_1 and u_2 are the two largest eigenvalues of T^T T.
-
-    This is the maximum absolute CHSH value for the standard CHSH
-    measurement scenario with two dichotomic projective observables
-    per subsystem.
     """
 
     tol = _validate_tolerance(tolerance)
@@ -396,9 +450,26 @@ def maximal_chsh_value(
     )
 
     matrix = tensor.T @ tensor
-    eigenvalues = np.linalg.eigvalsh(matrix)
+    matrix = 0.5 * (matrix + matrix.T)
 
-    eigenvalues = np.clip(eigenvalues, 0.0, None)
+    try:
+        eigenvalues = np.linalg.eigvalsh(matrix)
+    except np.linalg.LinAlgError as exc:
+        raise BellCorrelationError(
+            "Correlation tensor eigendecomposition failed."
+        ) from exc
+
+    scale = max(
+        1.0,
+        float(np.linalg.norm(matrix, ord="fro")),
+    )
+
+    if float(np.min(eigenvalues)) < -100.0 * tol * scale:
+        raise BellCorrelationError(
+            "T^T T has a significant negative eigenvalue."
+        )
+
+    eigenvalues = np.maximum(eigenvalues, 0.0)
     largest = np.sort(eigenvalues)[-2:]
 
     result = 2.0 * np.sqrt(float(np.sum(largest)))
@@ -498,7 +569,19 @@ def _run_self_tests() -> None:
     except BellCorrelationError:
         pass
     else:
-        raise AssertionError("Non-unit measurement direction was accepted.")
+        raise AssertionError(
+            "Non-unit measurement direction was accepted."
+        )
+
+    # Complex measurement directions must be rejected.
+    try:
+        correlation(rho_bell, [1.0j, 0.0, 0.0], z)
+    except BellCorrelationError:
+        pass
+    else:
+        raise AssertionError(
+            "Complex measurement direction was accepted."
+        )
 
     # Invalid density matrix must be rejected.
     invalid = np.eye(4, dtype=np.complex128) / 3.0
@@ -508,7 +591,19 @@ def _run_self_tests() -> None:
     except BellCorrelationError:
         pass
     else:
-        raise AssertionError("Invalid density matrix was accepted.")
+        raise AssertionError(
+            "Invalid density matrix was accepted."
+        )
+
+    # Boolean tolerance must be rejected.
+    try:
+        _validate_tolerance(True)
+    except BellCorrelationError:
+        pass
+    else:
+        raise AssertionError(
+            "Boolean tolerance was accepted."
+        )
 
 
 if __name__ == "__main__":
