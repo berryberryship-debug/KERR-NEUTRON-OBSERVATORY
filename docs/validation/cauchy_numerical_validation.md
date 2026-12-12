@@ -1,89 +1,82 @@
 # KNO — Validation numérique exploratoire du profil de Cauchy en géométrie de Kerr
 
 **Date des expériences :** 10 décembre 2026  
-**Module de calcul :** `integrate_modes.py` — version 2.1.1  
-**Statut :** reproductibilité numérique exploratoire  
-**Configuration :** Kerr, M = 1, a = 0,5
+**Configuration :** Kerr, M = 1, a = 0,5  
+**Module de calcul :** 2.1.1  
+**Statut :** reproductibilité numérique exploratoire
 
 ---
 
-## 1. Objet
+## 1. Objet de l'étude
 
-Ce dossier rassemble six audits numériques portant sur la résolution de l'équation radiale :
+Ce dossier rassemble six audits numériques portant sur le calcul d'un profil Q associé à une solution radiale dans la géométrie de Kerr.
+
+L'équation différentielle étudiée est :
 
 \[
 \frac{d^2\psi}{dr^{*2}}+W(r)\psi=0.
 \]
 
-Les expériences étudient la stabilité de huit changements de signe du profil construit :
+L'amplitude radiale est définie par :
 
 \[
-\frac{Q}{m^2}
-=
--\left(\frac{\hbar}{m}\right)^2
-\frac{\Box R_{\mathrm{amp}}}{R_{\mathrm{amp}}}
+A=|\psi|.
 \]
 
-avec la transformation d'amplitude :
+La transformation géométrique utilisée dans la construction étudiée est :
 
 \[
-R_{\mathrm{amp}}
-=
+R_{\mathrm{amp}}=
 \frac{|\psi|}{\sqrt{r^2+a^2}}.
 \]
 
-Les audits portent sur la résolution spatiale, la représentabilité du rayon en `float64`, le conditionnement de l'opérateur radial, la conservation du courant et la sensibilité à la position de la frontière initiale.
+L'objectif de cette campagne est d'examiner :
 
-**Ce dossier ne constitue pas une validation physique de la construction de Q.**
+- la convergence numérique des transitions de Q ;
+- la représentabilité de la coordonnée radiale ;
+- le conditionnement des contributions de l'opérateur ;
+- la conservation du courant radial ;
+- l'équivalence numérique de deux formulations de la dérivée seconde de l'amplitude ;
+- la sensibilité aux conditions initiales.
 
----
+Cette campagne ne constitue pas une validation physique indépendante de Q.
 
-## 2. Configuration de référence
+## 2. Configuration numérique
 
 | Paramètre | Valeur |
 |---|---:|
 | Masse Kerr M | 1 |
-| Paramètre de spin a | 0,5 |
+| Spin a | 0,5 |
 | Spin réduit a/M | 0,5 |
 | Fréquence omega | 0,8 |
 | Nombre angulaire l | 1 |
 | Nombre azimutal m | 1 |
 | Masse modale mu | 0 |
+| Intervalle radial r* | [-35, 10] |
+| Tolérance relative | 1e-11 |
+| Tolérance absolue | 1e-13 |
 | Angle theta | pi/4 |
-| hbar/m | 1 |
-| Intervalle r* de référence | [-35, 10] |
-| Tolérance relative DOP853 | 1e-11 |
-| Tolérance absolue DOP853 | 1e-13 |
+| Contribution angulaire facultative | Désactivée |
 
-La contribution angulaire facultative de l'opérateur est désactivée.
+Pour la représentabilité radiale, les calculs sont également examinés à 57 600 points.
 
-La grille r* progresse de façon strictement croissante, depuis la proximité de l'horizon externe vers la proximité de l'horizon interne.
-
-La condition initiale est :
+L'horizon interne de référence est :
 
 \[
-\psi(r^*_{\min})=e^{-ik_+r^*_{\min}},
-\qquad
-\psi'(r^*_{\min})=-ik_+\psi(r^*_{\min})
+r_-=1-\sqrt{1-a^2}
+=0.13397459621556135.
 \]
 
-où :
+L'horizon externe est :
 
 \[
-k_+=\omega-m\Omega_{H+}.
+r_+=1+\sqrt{1-a^2}
+=1.8660254037844386.
 \]
 
----
+## 3. Organisation des audits
 
-## 3. Organisation des fichiers
-
-### Scripts d'audit
-
-Répertoire :
-
-`experiments/cauchy_validation/audits/`
-
-Les six scripts sont :
+Les six audits sont :
 
 1. `audit_cauchy_grid_refinement.py`
 2. `audit_cauchy_representability_refinement.py`
@@ -92,459 +85,345 @@ Les six scripts sont :
 5. `audit_cauchy_initial_current.py`
 6. `audit_cauchy_initial_boundary.py`
 
-### Résultats
-
-Répertoire :
+Les résultats sont conservés séparément sous :
 
 `experiments/cauchy_validation/results/2026-12-10/`
 
-| Dossier | Rapport JSON | Données CSV |
-|---|---|---|
-| grid_refinement | grid_refinement_report.json | grid_refinement_transitions.csv |
-| representability | representability_refinement_report.json | representability_transitions.csv |
-| operator_terms | operator_terms_report.json | operator_terms_endpoints.csv |
-| current_identity | current_identity_report.json | current_identity_transitions.csv |
-| initial_current | initial_current_report.json | initial_current_transitions.csv |
-| initial_boundary | initial_boundary_report.json | initial_boundary_transitions.csv |
+Les rapports JSON constituent les résultats structurés. Les fichiers CSV sont conservés comme données de traçabilité et sont destinés au traitement automatisé.
 
-Les fichiers CSV sont des données brutes destinées au traitement informatique. Les conclusions destinées à la lecture humaine sont consignées dans ce document.
+## 4. Raffinement du maillage
 
----
+Cette première campagne contient trois résolutions :
 
-## 4. Raffinement de la résolution spatiale
+| Résolution | Transitions | Dérive relative du wronskien |
+|---:|---:|---:|
+| 7 200 | 8 | 9,163608e-11 |
+| 14 400 | 8 | 9,162658e-11 |
+| 28 800 | 8 | 9,161558e-11 |
 
-Deux campagnes complémentaires ont été réalisées. Elles doivent être distinguées, car elles correspondent à deux audits différents.
+Les huit transitions sont retrouvées à chacune des trois résolutions.
 
-### 4.1 Audit de raffinement de grille
+### 4.1 Déplacements entre résolutions
 
-Trois résolutions ont été examinées dans `grid_refinement_report.json` :
-
-| Résolution | Transitions détectées |
-|---:|---:|
-| 7 200 | 8 |
-| 14 400 | 8 |
-| 28 800 | 8 |
-
-Les huit transitions conservent leur alternance :
-
-\[
-+\rightarrow-,
--\rightarrow+,
-+\rightarrow-,
--\rightarrow+,
-+\rightarrow-,
--\rightarrow+,
-+\rightarrow-,
--\rightarrow+.
-\]
-
-### Déplacement des positions interpolées
-
-| Comparaison | Déplacement maximal en log10(epsilon-) | Déplacement maximal en r* |
+| Comparaison | Déplacement maximal en r* | Écart maximal en log10(epsilon) |
 |---|---:|---:|
-| 7 200 vers 14 400 | 1,4521e-4 | 5,1725e-5 |
-| 14 400 vers 28 800 | 4,9793e-5 | 1,7737e-5 |
+| 7 200 → 14 400 | 5,172545e-05 | 1,452101e-04 |
+| 14 400 → 28 800 | 1,773682e-05 | 4,979299e-05 |
 
-Les déplacements maximaux des positions interpolées diminuent entre ces deux raffinements.
+Les orientations des huit changements de signe sont conservées.
 
-Concernant les profils normalisés, les écarts par rapport au profil de référence à 7 200 points sont :
+### 4.2 Profils normalisés
 
-| Résolution | Écart maximal | Écart RMS |
+| Résolution | Écart maximal au profil 7 200 | Écart RMS |
 |---:|---:|---:|
 | 7 200 | 0 | 0 |
-| 14 400 | 5,0614e-7 | 3,0731e-8 |
-| 28 800 | 3,7986e-7 | 2,3033e-8 |
+| 14 400 | 5,061426e-07 | 3,073136e-08 |
+| 28 800 | 3,798599e-07 | 2,303257e-08 |
 
-L'écart du profil normalisé n'est pas strictement monotone entre les résolutions étudiées.
+La différence maximale n'est pas strictement monotone entre les trois résolutions.
 
-### 4.2 Audit de représentabilité et raffinement complémentaire
+La coordonnée logarithmique z demeure strictement décroissante dans les trois calculs.
 
-Un second audit, enregistré dans `representability_refinement_report.json`, examine quatre résolutions :
+**Interprétation :** les résultats documentent une stabilité numérique des transitions avec le raffinement du maillage. Ils ne démontrent pas la validité physique de l'opérateur qui produit Q.
 
-| Résolution | Transitions détectées |
-|---:|---:|
-| 7 200 | 8 |
-| 14 400 | 8 |
-| 28 800 | 8 |
-| 57 600 | 8 |
+## 5. Représentabilité radiale
 
-Les huit transitions sont conservées aux quatre résolutions.
+Cette campagne est distincte du raffinement du maillage. Elle contient quatre résolutions :
 
-Entre 28 800 et 57 600 points, le déplacement maximal des positions interpolées est :
+| Résolution | Points non représentables | Proportion | Pas de plateau | Transitions |
+|---:|---:|---:|---:|---:|
+| 7 200 | 429 | 5,9583 % | 500 | 8 |
+| 14 400 | 857 | 5,9514 % | 1 035 | 8 |
+| 28 800 | 1 714 | 5,9514 % | 2 138 | 8 |
+| 57 600 | 3 428 | 5,9514 % | 4 414 | 8 |
 
-- 8,7154e-6 en log10(epsilon-) ;
-- 3,1468e-6 en r*.
+La coordonnée radiale r atteint une limite de représentabilité en float64, alors que la coordonnée logarithmique z demeure strictement décroissante.
 
-À 57 600 points, par rapport au profil normalisé de référence à 7 200 points :
-
-- Écart maximal : environ 2,20e-7.
-- Écart RMS : environ 1,33e-8.
-
-**Conclusion :** les huit changements de signe sont retrouvés dans les deux campagnes. Les déplacements interpolés diminuent au fil des raffinements examinés. Ces résultats soutiennent une convergence numérique observée sur les maillages étudiés. Les positions restent des estimations interpolées et ne constituent pas des racines exactes certifiées.
-
----
-
-## 5. Représentabilité de la coordonnée radiale
-
-La variable logarithmique utilisée pour l'inversion est :
+La reconstruction de Delta doit conserver les offsets :
 
 \[
-z=\ln\left(\frac{r-r_-}{r_+-r}\right).
+\Delta=-\epsilon_-\epsilon_+.
 \]
 
-L'inversion conserve les distances aux horizons sous forme logarithmique :
+Cette formulation permet de conserver une information numérique qui disparaît lorsque la différence est calculée uniquement à partir des valeurs radiales arrondies.
 
-\[
-\log(\epsilon_-),\qquad \log(\epsilon_+).
-\]
+### 5.1 Classification des transitions à 57 600 points
 
-La reconstruction de r peut toutefois perdre sa résolution lorsque l'addition de epsilon à l'horizon interne est arrondie à la valeur de r_- en `float64`.
+| Transition | Classification |
+|---:|---|
+| 1 | Avant la zone non représentable |
+| 2 | Avant la zone non représentable |
+| 3 | Avant la zone non représentable |
+| 4 | Avant la zone non représentable |
+| 5 | Avant la zone non représentable |
+| 6 | Plateau de r avant la zone non représentable |
+| 7 | Zone non représentable |
+| 8 | Zone non représentable |
 
-### Points non représentables
+Les transitions doivent donc être interprétées selon deux propriétés distinctes :
 
-| Résolution | Points non représentables | Proportion |
-|---:|---:|---:|
-| 7 200 | 429 | 5,958 % |
-| 14 400 | 857 | 5,951 % |
-| 28 800 | 1 714 | 5,951 % |
-| 57 600 | 3 428 | 5,951 % |
+- égalité de deux rayons adjacents, caractérisant un plateau ;
+- perte de représentabilité distincte de r à l'horizon interne.
 
-La proportion demeure pratiquement constante lorsque la résolution augmente.
+Un plateau peut apparaître avant la zone explicitement classée comme non représentable.
 
-À 57 600 points :
+### 5.2 Anomalie du compteur agrégé
 
-- 4 414 pas consécutifs de plateau de r ;
-- 138 segments de plateau ;
-- 4 552 points impliqués dans les plateaux ;
-- plus long plateau : 3 428 points.
+Le rapport historique contient le champ :
 
-La monotonie stricte de z reste conservée.
+`transitions_before_nonrepresentable_zone`
 
-### Classification des huit transitions
+Ce champ indique zéro, alors que les classifications détaillées placent cinq transitions avant la zone non représentable et une transition sur un plateau radial avant cette zone.
 
-| Transitions | Classification |
-|---|---|
-| 1 à 5 | Sans plateau de r et avant la zone non représentable |
-| 6 | Sur plateau de r, mais avant la zone non représentable |
-| 7 et 8 | Sur plateau et dans la zone non représentable |
+Les classifications individuelles sont donc prioritaires pour interpréter la position des transitions.
 
-La transition 6 montre qu'un plateau de r n'implique pas automatiquement que r soit égal à r_-.
+Le rapport historique est conservé sans modification.
 
-### Préservation de Delta
+## 6. Conditionnement de l'opérateur radial
 
-Le calcul utilise :
+L'audit examine la décomposition des contributions de l'opérateur aux deux extrémités des huit intervalles de transition.
 
-\[
-\boxed{\Delta=-\epsilon_-\epsilon_+}
-\]
-
-Cette formulation préserve l'information des offsets qui disparaît lors de la reconstruction de Delta depuis le rayon arrondi.
-
-Aux transitions 7 et 8, la reconstruction de Delta depuis r donne zéro, alors que le calcul depuis les offsets conserve respectivement des valeurs proches de :
-
-- -1,95e-19 ;
-- -3,10e-24.
-
-**Conséquence :** les offsets doivent être conservés dans les calculs proches de l'horizon interne.
-
-### Anomalie agrégée du rapport
-
-Le compteur `transitions_before_nonrepresentable_zone` du rapport de représentabilité affiche zéro, alors que les détails individuels montrent cinq transitions sans plateau avant cette zone, plus une transition sur plateau mais avant cette zone.
-
-Les classifications détaillées constituent notre référence provisoire. Le compteur agrégé doit être corrigé avant toute utilisation automatisée.
-
----
-
-## 6. Décomposition et conditionnement de l'opérateur radial
-
-La fonction étudiée utilise :
-
-\[
-\frac{d}{dr}\left(\Delta\frac{dR}{dr}\right)
-=
-\frac{(r^2+a^2)^2}{\Delta}
-\frac{d^2R}{dr^{*2}}
-+
-2r\frac{dR}{dr^*}.
-\]
-
-Les deux contributions sont désignées par :
-
-\[
-T_1=
-\frac{(r^2+a^2)^2}{\Delta}
-\frac{d^2R}{dr^{*2}},
-\qquad
-T_2=2r\frac{dR}{dr^*}.
-\]
-
-Le rapport de compensation est :
+Le rapport de compensation est défini par :
 
 \[
 C=\frac{|T_1+T_2|}{|T_1|+|T_2|}.
 \]
 
-Une valeur faible signale une forte compensation entre les termes.
+Une valeur faible indique une forte compensation numérique entre les contributions.
 
-Aux deux premières transitions, le rapport de compensation de l'opérateur descend autour de 1e-4 à 1e-3.
+La reconstruction de Q présente les écarts suivants :
 
-Exemple à la transition 1 :
+| Indicateur | Valeur |
+|---|---:|
+| Écart absolu maximal | 0 |
+| Écart relatif maximal | 0 |
+
+Cette égalité confirme la reproduction du calcul enregistré par la formulation de reconstruction employée dans l'audit.
+
+Elle ne constitue pas une vérification indépendante de la validité mathématique ou physique de l'opérateur.
+
+### 6.1 Comportement près de l'horizon interne
+
+Les valeurs des contributions augmentent considérablement aux transitions les plus proches de la limite de représentabilité.
+
+À titre d'exemple, le rapport enregistre :
+
+- transition 6 : valeurs de Q de l'ordre de 1e11 ;
+- transition 7 : valeurs de Q de l'ordre de 1e15 ;
+- transition 8 : valeurs de Q de l'ordre de 1e19 à 1e20.
+
+Cette croissance doit être examinée en relation avec le facteur géométrique de l'opérateur, la représentabilité de r et les contributions différentielles utilisées.
+
+La concordance de reconstruction ne suffit pas à établir que ces grandes valeurs correspondent à une propriété physique réelle.
+
+## 7. Identité et conservation du courant
+
+Le courant radial considéré est :
 
 \[
-T_1\simeq-0,4553,
-\qquad
-T_2\simeq+0,4551.
+J=\operatorname{Im}(\psi^*\psi').
 \]
 
-La somme est beaucoup plus petite que les contributions individuelles.
+Les résultats enregistrés sont :
 
-La dérivée seconde de l'amplitude contient également une combinaison susceptible de forte compensation :
+| Mesure | Valeur |
+|---|---:|
+| Courant médian | -0,666025403783449 |
+| Courant moyen | -0,6660254037820578 |
+| Courant minimal | -0,6660254038268469 |
+| Courant maximal | -0,6660254037234073 |
+| Déviation relative maximale | 9,014917e-11 |
+| Étendue relative | 1,553088e-10 |
+
+Le courant est donc numériquement conservé à une précision relative de l'ordre de 1e-10 dans cette simulation.
+
+### 7.1 Deux formulations de la dérivée seconde de l'amplitude
+
+La formulation directe est :
 
 \[
 A''=
-\frac{
-|\psi'|^2-W|\psi|^2-(A')^2
-}{A}.
+\frac{|\psi'|^2-WA^2-(A')^2}{A}.
 \]
 
-Certains rapports de compensation mesurés aux transitions 4 et 6 sont inférieurs à 1e-4.
-
-### Reproduction du calcul de Q
-
-L'audit a reproduit le calcul de `compute_conformal_factor_profile`.
-
-Écart absolu maximal entre le profil de référence et sa reproduction :
+L'identité issue du courant conservé est :
 
 \[
-0.
+A''=\frac{J^2}{A^3}-WA.
 \]
 
-Cela confirme que la décomposition reprend exactement les opérations de la fonction actuelle. Ce n'est pas une validation indépendante de la formule physique.
-
-**Conclusion :** la position des changements de signe peut rester stable alors que les amplitudes de Q sont sensibles aux compensations numériques. Il faut distinguer la stabilité des positions de celle des valeurs de Q.
-
----
-
-## 7. Conservation du courant radial
-
-Pour :
+Pour une solution exacte de :
 
 \[
 \psi''+W\psi=0
 \]
 
-avec W réel, le courant :
+avec W réel, ces deux expressions sont mathématiquement équivalentes.
+
+L'audit distingue le courant local, calculé à chaque point, du courant médian, utilisé comme valeur constante de comparaison.
+
+### 7.2 Résultats de comparaison
+
+| Indicateur | Courant local | Courant médian |
+|---|---:|---:|
+| Écart absolu maximal sur A'' | 2,220446e-15 | 1,043361e-10 |
+| Écart RMS sur A'' | 2,429844e-16 | 1,660512e-11 |
+| Erreur relative médiane sur A'' | 6,991582e-12 | 2,603072e-07 |
+| Erreur relative maximale sur Q | 6,021689e-07 | 1,272797e-02 |
+
+La formulation par courant local reproduit la formulation directe à une très grande précision numérique.
+
+Le courant médian constitue une approximation constante et présente des écarts plus importants.
+
+Les trois profils examinés retrouvent huit transitions chacun.
+
+### 7.3 Limite d'interprétation
+
+L'équivalence numérique de deux formulations ne valide pas indépendamment la définition du potentiel W, la transformation radiale ou la signification physique du profil Q.
+
+## 8. Courant initial analytique
+
+Le courant initial provient de la condition de phase imposée au solveur.
+
+Le nombre d'onde initial est :
 
 \[
-J=\operatorname{Im}(\psi^*\psi')
+k_+=\omega-m\omega_{H+}.
 \]
 
-est constant pour une solution exacte.
-
-À partir de la condition initiale :
+Le courant analytique est :
 
 \[
-\psi_0=e^{-ik_+r^*_{\min}},
-\qquad
-\psi'_0=-ik_+\psi_0,
+J_0=-k_+.
 \]
 
-on obtient :
-
-\[
-\boxed{J_0=-k_+}.
-\]
-
-Pour la configuration de référence :
-
-\[
-J_0=-0,6660254037844388.
-\]
-
-### Courant mesuré
+Les résultats enregistrés sont :
 
 | Mesure | Valeur |
 |---|---:|
+| k+ | 0,6660254037844386 |
 | Courant initial analytique | -0,6660254037844388 |
 | Premier point intégré | -0,6660254037844388 |
-| Médiane intégrée | -0,666025403783449 |
-| Moyenne intégrée | -0,666025403782058 |
+| Courant médian intégré | -0,666025403783449 |
+| Écart initial / premier point | 0 |
+| Écart médiane / initial | 9,897638e-13 |
+| Déviation relative maximale | 9,163525e-11 |
 
-Déviation relative maximale du courant par rapport à sa valeur initiale :
+Les quatre formulations examinées retrouvent huit transitions.
 
-\[
-9,16\times10^{-11}.
-\]
+Les cinq premières transitions sont hors plateau ; les trois dernières sont sur plateau, dont deux touchent la zone non représentable.
 
-La conservation numérique du courant est donc très bonne pour cette configuration.
+**Interprétation :** le résultat confirme la cohérence numérique entre la condition initiale analytique et le courant intégré dans cette configuration. La conservation du courant ne constitue pas, à elle seule, une validation physique du potentiel radial.
 
-### Identité alternative de la dérivée seconde
+## 9. Sensibilité à la frontière initiale
 
-En écrivant :
-
-\[
-\psi=Ae^{i\phi},
-\]
-
-on obtient :
+L'audit compare trois positions finies où la condition asymptotique entrante est imposée :
 
 \[
-\boxed{A''=\frac{J^2}{A^3}-WA}.
+r^*_{\mathrm{initial}}=-25,\;-35,\;-45.
 \]
 
-Trois formulations ont été comparées : courant local, courant médian et courant initial analytique.
-
-Les huit changements de signe sont conservés dans chacune des formulations.
-
-Avec le courant initial analytique, le déplacement maximal des positions par rapport à la référence est d'environ :
-
-- 8,06e-11 en log10(epsilon-) ;
-- 2,87e-11 en r*.
-
-Avec le courant local, l'écart relatif maximal de Q par rapport au profil de référence est de 6,02e-7.
-
-**Limite méthodologique :** la formulation avec courant local est une identité algébrique appliquée aux mêmes données de solution. La formulation avec courant initial fournit un contrôle supplémentaire de l'invariant, mais toutes ces formulations partagent le même potentiel W et le même solveur.
-
----
-
-## 8. Sensibilité à la frontière initiale
-
-La position finie de la condition initiale a été modifiée :
+Les profils sont comparés sur l'intervalle commun :
 
 \[
-r^*_{\min}=-25,\quad -35,\quad -45.
+r^*\in[-10,10].
 \]
 
-Le pas de grille est conservé :
+La référence est le calcul initialisé à -35.
 
-\[
-\Delta r^*=0,00078125.
-\]
+### 9.1 Caractéristiques des simulations
 
-Les comparaisons de profils utilisent l'intervalle commun [-10, 10].
-
-### Résultats
-
-| Départ | Points | Transitions |
+| Départ initial | Points | Dérive relative maximale du courant |
 |---:|---:|---:|
-| -25 | 44 801 | 8 |
-| -35 | 57 601 | 8 |
-| -45 | 70 401 | 8 |
+| -25 | 44 801 | 1,091593e-10 |
+| -35 | 57 601 | 9,163341e-11 |
+| -45 | 70 401 | 9,674324e-11 |
 
-Les huit changements de signe sont conservés dans les trois expériences.
+Les trois simulations retrouvent huit transitions.
 
-### Déplacements maximaux
+### 9.2 Comparaison des profils
 
-| Comparaison | log10(epsilon-) | r* |
-|---|---:|---:|
-| -25 vers -35 | 1,147e-6 | 1,587e-6 |
-| -35 vers -45 | 1,122e-8 | 9,282e-9 |
+| Départ | Écart relatif médian | Écart relatif p95 | RMS normalisé |
+|---:|---:|---:|---:|
+| -25 | 5,873589e-06 | 3,060321e-04 | 8,730286e-08 |
+| -35 | 0 | 0 | 0 |
+| -45 | 5,145633e-08 | 3,410728e-06 | 3,506891e-10 |
 
-Les déplacements diminuent d'environ deux ordres de grandeur entre les deux comparaisons.
+L'écart relatif maximal atteint 7,334908e-02 pour le départ -25, contre 5,245849e-04 pour le départ -45.
 
-### Écarts de profils
+Les positions des transitions sont comparées individuellement dans le rapport JSON.
 
-Entre les départs -35 et -45 :
+Le déplacement maximal en r* entre les départs -35 et -45 est de l'ordre de 9,3e-09.
 
-- Écart relatif médian : 5,15e-8.
-- Écart relatif au 95e percentile : 3,41e-6.
-- RMS normalisé : 3,51e-10.
+**Interprétation :** les résultats indiquent une faible sensibilité numérique au déplacement de la frontière initiale de -35 à -45, sur l'intervalle commun étudié. Ils ne démontrent pas l'indépendance physique de la solution vis-à-vis de la condition asymptotique.
 
-**Conclusion :** les résultats deviennent très peu sensibles au déplacement de la frontière initiale entre -35 et -45. Cela soutient leur reproductibilité numérique, sans démontrer que la condition asymptotique imposée à une frontière finie est une solution entrante pure exacte.
+## 10. Conclusions numériques
 
----
+Pour la configuration Kerr de référence étudiée, les six audits documentent les éléments suivants :
 
-## 9. Conclusions numériques
+1. Les huit changements de signe sont retrouvés dans les trois résolutions du raffinement de maillage.
+2. Les positions interpolées présentent des déplacements décroissants entre les deux raffinements successifs examinés.
+3. Le profil normalisé reste proche du profil de référence, sans convergence strictement monotone de tous les indicateurs.
+4. La coordonnée logarithmique z demeure strictement décroissante dans les calculs examinés.
+5. La coordonnée radiale r atteint une limite de représentabilité identifiable près de l'horizon interne.
+6. Le calcul de Delta par offsets préserve une information numérique qui disparaît dans le calcul direct à partir de r.
+7. Le courant radial est conservé numériquement avec une dérive relative de l'ordre de 1e-10.
+8. La formulation locale par courant reproduit la dérivée seconde directe avec une très grande précision.
+9. Les huit transitions persistent avec le courant initial analytique.
+10. Les résultats deviennent moins sensibles au déplacement de la frontière initiale de -35 à -45.
 
-Pour la configuration Kerr de référence :
+Ces résultats constituent des éléments de reproductibilité numérique pour une configuration déterminée.
 
-1. Huit changements de signe de Q sont retrouvés dans les campagnes de raffinement et de représentabilité.
-2. Trois résolutions sont documentées dans l'audit de raffinement de grille et quatre dans l'audit de représentabilité.
-3. Les positions interpolées présentent des déplacements décroissants lors des raffinements examinés.
-4. La coordonnée logarithmique z demeure strictement monotone.
-5. La représentabilité de r atteint une limite identifiable près de l'horizon interne.
-6. Delta conserve son information lorsqu'il est calculé depuis les offsets.
-7. Le courant radial est conservé à environ 1e-10 relatif.
-8. Les huit transitions persistent lorsque le courant initial analytique sert à reconstruire la dérivée seconde de l'amplitude.
-9. Les positions des transitions sont très peu sensibles au déplacement de la frontière initiale de -35 à -45.
+## 11. Limites scientifiques
 
-Ces observations étayent la reproductibilité numérique de cette expérience particulière.
+Plusieurs questions restent ouvertes.
 
----
+### 11.1 Validité physique du potentiel
 
-## 10. Limites scientifiques
+La dérivation physique de W, la définition complète du champ, la transformation radiale et l'opérateur retenu nécessitent une validation indépendante.
 
-### Signification physique de Q
+### 11.2 Conditionnement près de l'horizon interne
 
-La construction de Q dépend de la définition du champ, de l'amplitude, de la métrique, de la transformation radiale et de l'opérateur retenu.
+La croissance des contributions de l'opérateur nécessite une étude plus approfondie du conditionnement numérique et de la propagation des erreurs.
 
-Sa validité physique n'est pas démontrée par les audits numériques.
+### 11.3 Représentabilité
 
-### Transitions 7 et 8
+Les transitions 7 et 8 se situent dans la région où r n'est plus représentable distinctement en float64.
 
-Ces transitions sont situées dans une région où r n'est plus représentable distinctement en `float64`.
+Leur stabilité en z et en r* ne suffit pas à démontrer une propriété physique de Q.
 
-Leur stabilité en z et en r* est encourageante, mais une formulation indépendante de l'opérateur en coordonnée logarithmique reste nécessaire.
+### 11.4 Formulation en coordonnée logarithmique
 
-### Conditionnement de l'opérateur
+Une formulation indépendante de l'opérateur directement en coordonnée logarithmique z reste à dériver et à comparer au calcul actuel.
 
-Les compensations mesurées dans les dérivées et dans l'opérateur radial peuvent affecter les amplitudes de Q.
+### 11.5 Généralisation
 
-Une étude plus approfondie du conditionnement est nécessaire.
+Une seule configuration de spin, fréquence et mode a été étudiée.
 
-### Généralisation
+Les huit transitions observées ne constituent donc pas une loi universelle démontrée.
 
-Une seule configuration de spin, de fréquence et de mode a été étudiée.
+## 12. Anomalies de métadonnées
 
-Il reste à examiner d'autres valeurs de spin, fréquence, l, m et mu.
+Deux anomalies historiques sont identifiées.
 
-Les huit transitions ne doivent pas être présentées comme une loi universelle.
+**Première anomalie :** le compteur `transitions_before_nonrepresentable_zone` du rapport agrégé de représentabilité est incohérent avec les classifications individuelles.
 
----
+**Deuxième anomalie :** le champ `r_plateau` d'une première version de l'audit d'identité du courant ne vérifiait pas correctement l'égalité entre les deux rayons adjacents.
 
-## 11. Anomalies de métadonnées
+Les corrections des scripts d'audit doivent être distinguées des résultats historiques déjà enregistrés.
 
-Deux défauts ont été relevés dans les scripts d'audit :
-
-1. Le compteur agrégé du rapport de représentabilité ne concorde pas avec les classifications détaillées des transitions.
-2. Le champ `r_plateau` de `audit_cauchy_current_identity.py` ne vérifie pas correctement l'égalité de deux rayons adjacents.
-
-Ces défauts concernent les métadonnées des audits. Ils ne démontrent pas une erreur dans les profils Q ni dans les positions des transitions.
-
-Les scripts doivent être corrigés dans une version ultérieure, sans écraser les résultats historiques.
-
----
-
-## 12. Prochaine étape scientifique
-
-La prochaine validation doit construire une formulation indépendante de l'opérateur radial en coordonnée logarithmique z.
-
-L'objectif est de comparer :
-
-\[
-Q_{r^*}
-\qquad\text{et}\qquad
-Q_z
-\]
-
-sur la même solution différentielle, en dérivant explicitement les transformations.
-
-Cette formulation devra éviter de reconstruire artificiellement le rayon intérieur lorsque sa représentation flottante ne distingue plus les offsets.
-
-Les deux opérateurs devront d'abord être comparés dans la région représentable, puis dans la région non représentable.
-
-Aucune modification du solveur de référence ne doit être faite avant cette comparaison.
-
----
+Les rapports historiques sont conservés sans modification afin de préserver la traçabilité.
 
 ## 13. Statut final
 
-**Statut : reproductibilité numérique exploratoire étayée pour une configuration Kerr de référence.**
+**Reproductibilité numérique exploratoire étayée pour une configuration Kerr de référence.**
 
-Les huit changements de signe sont retrouvés dans les campagnes numériques examinées. Les déplacements interpolés diminuent lors des raffinements étudiés. La conservation du courant et la sensibilité à la frontière initiale présentent également des résultats favorables pour cette configuration.
+Les audits documentent le raffinement du maillage, la représentabilité radiale, le conditionnement de l'opérateur, l'identité du courant et la sensibilité aux conditions initiales.
 
-La reconstruction radiale présente toutefois une limite de représentation près de l'horizon interne. Le conditionnement de l'opérateur Q et sa dérivation physique indépendante restent à étudier.
+La validité physique indépendante de Q, la formulation de l'opérateur près de l'horizon interne et la généralisation à d'autres configurations restent à établir.
 
-Ce dossier constitue une base expérimentale documentée pour la poursuite de KNO.
+Ce dossier ne constitue ni une validation physique de Q, ni une loi asymptotique universelle, ni une validation TRL 4.
 
-Il ne constitue ni une validation physique de Q, ni une confirmation d'une loi asymptotique universelle, ni une validation TRL 4.
+---
+
+*Document de synthèse scientifique KNO — expériences du 10 décembre 2026.*
