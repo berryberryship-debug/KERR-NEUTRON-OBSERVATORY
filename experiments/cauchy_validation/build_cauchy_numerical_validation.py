@@ -6,9 +6,9 @@
 KNO — Générateur de synthèse scientifique Cauchy/Kerr.
 
 Lit six rapports JSON et six fichiers CSV.
-Vérifie leur présence, leur lisibilité et leur structure minimale.
-Calcule les empreintes SHA-256 des fichiers utilisés.
-Produit une synthèse Markdown lisible en français.
+Vérifie leur présence, leur structure et leur intégrité.
+Calcule les empreintes SHA-256.
+Produit une synthèse Markdown en français.
 
 Aucune dépendance externe supplémentaire.
 Aucune modification des données sources.
@@ -27,81 +27,70 @@ import math
 import sys
 import tempfile
 
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 
-# ---------------------------------------------------------------------
+# =====================================================================
 # CONFIGURATION
-# ---------------------------------------------------------------------
+# =====================================================================
 
 DATE_TAG = "2026-12-10"
 
-EXPERIMENT_RELATIVE = Path(
+EXPERIMENT_DIR = Path(
     "experiments",
     "cauchy_validation",
 )
 
-AUDIT_RELATIVE = EXPERIMENT_RELATIVE / "audits"
+AUDIT_DIR = EXPERIMENT_DIR / "audits"
+
+RESULTS_DIR = (
+    EXPERIMENT_DIR
+    / "results"
+    / DATE_TAG
+)
 
 DATASETS = {
     "grid_refinement": {
         "title": "Raffinement du maillage",
-        "source": (
-            "results_cauchy_grid_refinement/"
-            "20261210T181001Z"
-        ),
+        "directory": "grid_refinement",
         "json": "grid_refinement_report.json",
         "csv": "grid_refinement_transitions.csv",
         "audit": "audit_cauchy_grid_refinement.py",
     },
     "representability": {
         "title": "Représentabilité radiale",
-        "source": (
-            "results_cauchy_representability_refinement/"
-            "20261210T215628Z"
-        ),
+        "directory": "representability",
         "json": "representability_refinement_report.json",
         "csv": "representability_transitions.csv",
         "audit": "audit_cauchy_representability_refinement.py",
     },
     "operator_terms": {
         "title": "Décomposition de l'opérateur radial",
-        "source": (
-            "results_cauchy_operator_terms/"
-            "20261210T221504Z"
-        ),
+        "directory": "operator_terms",
         "json": "operator_terms_report.json",
         "csv": "operator_terms_endpoints.csv",
         "audit": "audit_cauchy_operator_terms.py",
     },
     "current_identity": {
         "title": "Identité du courant",
-        "source": (
-            "results_cauchy_current_identity/"
-            "20261210T221830Z"
-        ),
+        "directory": "current_identity",
         "json": "current_identity_report.json",
         "csv": "current_identity_transitions.csv",
         "audit": "audit_cauchy_current_identity.py",
     },
     "initial_current": {
         "title": "Courant initial analytique",
-        "source": (
-            "results_cauchy_initial_current/"
-            "20261210T225055Z"
-        ),
+        "directory": "initial_current",
         "json": "initial_current_report.json",
         "csv": "initial_current_transitions.csv",
         "audit": "audit_cauchy_initial_current.py",
     },
     "initial_boundary": {
         "title": "Sensibilité à la frontière initiale",
-        "source": (
-            "results_cauchy_initial_boundary/"
-            "20261210T225319Z"
-        ),
+        "directory": "initial_boundary",
         "json": "initial_boundary_report.json",
         "csv": "initial_boundary_transitions.csv",
         "audit": "audit_cauchy_initial_boundary.py",
@@ -109,9 +98,9 @@ DATASETS = {
 }
 
 
-# ---------------------------------------------------------------------
-# INTÉGRITÉ ET LECTURE DES FICHIERS
-# ---------------------------------------------------------------------
+# =====================================================================
+# INTÉGRITÉ DES FICHIERS
+# =====================================================================
 
 def sha256_file(path: Path) -> str:
     """Calcule l'empreinte SHA-256 d'un fichier."""
@@ -129,7 +118,7 @@ def sha256_file(path: Path) -> str:
 
 
 def load_json(path: Path) -> dict[str, Any]:
-    """Charge un JSON et vérifie que sa racine est un objet."""
+    """Charge un JSON et vérifie le type de sa racine."""
 
     with path.open(
         "r",
@@ -146,12 +135,7 @@ def load_json(path: Path) -> dict[str, Any]:
 
 
 def inspect_csv(path: Path) -> dict[str, Any]:
-    """
-    Vérifie la présence d'un en-tête et d'au moins une ligne.
-
-    Les CSV sont lus automatiquement. Ils ne sont pas destinés
-    à une inspection manuelle pour consulter les conclusions.
-    """
+    """Vérifie automatiquement la structure du CSV."""
 
     with path.open(
         "r",
@@ -178,10 +162,12 @@ def inspect_csv(path: Path) -> dict[str, Any]:
             f"CSV vide : {path}"
         )
 
-    if any(None in row for row in rows):
-        raise ValueError(
-            f"Nombre de colonnes incohérent dans le CSV : {path}"
-        )
+    for row_number, row in enumerate(rows, start=2):
+        if None in row:
+            raise ValueError(
+                f"Nombre de colonnes incohérent dans "
+                f"{path}, ligne {row_number}."
+            )
 
     return {
         "rows": len(rows),
@@ -192,89 +178,9 @@ def inspect_csv(path: Path) -> dict[str, Any]:
     }
 
 
-# ---------------------------------------------------------------------
-# LOCALISATION DES RÉSULTATS
-# ---------------------------------------------------------------------
-
-def dataset_directory_candidates(
-    root: Path,
-    spec: dict[str, Any],
-) -> list[Path]:
-    """
-    Construit les emplacements possibles des résultats.
-
-    Les scripts d'audit écrivent leurs résultats relativement
-    à leur propre dossier. D'autres exports peuvent être rangés
-    dans le dossier partagé results/2026-12-10.
-
-    Aucun emplacement n'est choisi arbitrairement :
-    une ambiguïté entraîne un arrêt explicite.
-    """
-
-    source = Path(spec["source"])
-
-    candidates = [
-        root / source,
-        root / AUDIT_RELATIVE / source,
-        root / EXPERIMENT_RELATIVE / source,
-        root / EXPERIMENT_RELATIVE / "results" / DATE_TAG,
-    ]
-
-    # Élimination des doublons sans modifier l'ordre.
-    unique = []
-    seen = set()
-
-    for candidate in candidates:
-        resolved = candidate.resolve()
-
-        if resolved not in seen:
-            seen.add(resolved)
-            unique.append(resolved)
-
-    return unique
-
-
-def locate_dataset_directory(
-    root: Path,
-    key: str,
-    spec: dict[str, Any],
-) -> tuple[Path | None, list[Path]]:
-    """
-    Localise un dossier contenant le JSON et le CSV attendus.
-
-    Retourne :
-        (dossier, candidats examinés)
-
-    Si plusieurs dossiers contiennent simultanément le JSON
-    et le CSV, retourne None : la sélection serait ambiguë.
-    """
-
-    candidates = dataset_directory_candidates(
-        root,
-        spec,
-    )
-
-    valid_directories = []
-
-    for directory in candidates:
-        json_path = directory / spec["json"]
-        csv_path = directory / spec["csv"]
-
-        if (
-            json_path.is_file()
-            and csv_path.is_file()
-        ):
-            valid_directories.append(directory)
-
-    if len(valid_directories) == 1:
-        return valid_directories[0], candidates
-
-    return None, candidates
-
-
-# ---------------------------------------------------------------------
-# INVENTAIRE DES SIX AUDITS
-# ---------------------------------------------------------------------
+# =====================================================================
+# CHARGEMENT DES SIX ENSEMBLES
+# =====================================================================
 
 def build_dataset_inventory(
     root: Path,
@@ -286,57 +192,60 @@ def build_dataset_inventory(
     """
     Charge les six ensembles de données.
 
-    Chaque ensemble exige :
-        - son script Python ;
-        - son rapport JSON ;
-        - son fichier CSV.
+    Structure attendue :
+
+    experiments/
+        cauchy_validation/
+            audits/
+            results/
+                2026-12-10/
+                    grid_refinement/
+                    representability/
+                    operator_terms/
+                    current_identity/
+                    initial_current/
+                    initial_boundary/
     """
 
     loaded: dict[str, dict[str, Any]] = {}
     inventory: list[dict[str, Any]] = []
     problems: list[str] = []
 
-    audit_dir = root / AUDIT_RELATIVE
-
     for key, spec in DATASETS.items():
-        audit_path = audit_dir / spec["audit"]
 
-        if not audit_path.is_file():
-            problems.append(
-                f"Script d'audit absent : {audit_path}"
-            )
-            continue
-
-        source_dir, candidates = locate_dataset_directory(
-            root,
-            key,
-            spec,
+        audit_path = (
+            root
+            / AUDIT_DIR
+            / spec["audit"]
         )
 
-        if source_dir is None:
-            matching_candidates = [
-                str(directory)
-                for directory in candidates
-                if directory.is_dir()
-            ]
-
-            if matching_candidates:
-                problems.append(
-                    f"{key} : aucun emplacement unique contenant "
-                    f"le JSON et le CSV attendus. "
-                    f"Dossiers examinés : {matching_candidates}"
-                )
-            else:
-                problems.append(
-                    f"{key} : rapport JSON et CSV introuvables. "
-                    f"Emplacements examinés : "
-                    f"{[str(path) for path in candidates]}"
-                )
-
-            continue
+        source_dir = (
+            root
+            / RESULTS_DIR
+            / spec["directory"]
+        )
 
         report_path = source_dir / spec["json"]
         csv_path = source_dir / spec["csv"]
+
+        required_files = [
+            audit_path,
+            report_path,
+            csv_path,
+        ]
+
+        missing = [
+            path
+            for path in required_files
+            if not path.is_file()
+        ]
+
+        if missing:
+            for path in missing:
+                problems.append(
+                    f"{key} : fichier absent : {path}"
+                )
+            continue
 
         try:
             report = load_json(report_path)
@@ -347,9 +256,9 @@ def build_dataset_inventory(
 
             loaded[key] = {
                 "report": report,
+                "audit_path": audit_path,
                 "json_path": report_path,
                 "csv_path": csv_path,
-                "audit_path": audit_path,
                 "source_dir": source_dir,
                 "json_sha256": json_hash,
                 "csv_info": csv_info,
@@ -392,12 +301,12 @@ def build_dataset_inventory(
     return loaded, inventory, problems
 
 
-# ---------------------------------------------------------------------
-# FORMATAGE ET EXTRACTION
-# ---------------------------------------------------------------------
+# =====================================================================
+# OUTILS DE FORMATAGE
+# =====================================================================
 
 def finite(value: Any) -> float | None:
-    """Convertit une valeur en nombre fini, sinon retourne None."""
+    """Retourne un nombre fini ou None."""
 
     try:
         number = float(value)
@@ -415,7 +324,7 @@ def finite(value: Any) -> float | None:
 
 
 def fmt(value: Any, digits: int = 6) -> str:
-    """Formate une valeur numérique sans afficher NaN ou Infinity."""
+    """Formate une valeur sans afficher NaN ou Infinity."""
 
     if value is None:
         return "—"
@@ -423,13 +332,15 @@ def fmt(value: Any, digits: int = 6) -> str:
     number = finite(value)
 
     if number is None:
-        return str(value) if isinstance(value, str) else "—"
+        if isinstance(value, str):
+            return value
+        return "—"
 
     return f"{number:.{digits}g}"
 
 
 def scientific(value: Any) -> str:
-    """Formate une valeur en notation scientifique."""
+    """Notation scientifique."""
 
     number = finite(value)
 
@@ -440,7 +351,7 @@ def scientific(value: Any) -> str:
 
 
 def percent(value: Any, digits: int = 5) -> str:
-    """Formate une fraction en pourcentage."""
+    """Convertit une fraction en pourcentage."""
 
     number = finite(value)
 
@@ -455,7 +366,7 @@ def get_value(
     *keys: str,
     default: Any = None,
 ) -> Any:
-    """Retourne la première valeur non nulle parmi les clés."""
+    """Retourne la première valeur non nulle."""
 
     for key in keys:
         if key in data and data[key] is not None:
@@ -464,32 +375,13 @@ def get_value(
     return default
 
 
-def get_records(report: dict[str, Any]) -> list[dict[str, Any]]:
-    """Extrait les enregistrements depuis results."""
+def get_list(
+    data: dict[str, Any],
+    key: str,
+) -> list[dict[str, Any]]:
+    """Extrait une liste d'objets JSON."""
 
-    records = report.get("results", [])
-
-    if isinstance(records, list):
-        return [
-            item
-            for item in records
-            if isinstance(item, dict)
-        ]
-
-    if isinstance(records, dict):
-        return [
-            item
-            for item in records.values()
-            if isinstance(item, dict)
-        ]
-
-    return []
-
-
-def get_run_records(report: dict[str, Any]) -> list[dict[str, Any]]:
-    """Extrait les calculs depuis runs."""
-
-    records = report.get("runs", [])
+    records = data.get(key, [])
 
     if isinstance(records, list):
         return [
@@ -506,28 +398,17 @@ def get_run_records(report: dict[str, Any]) -> list[dict[str, Any]]:
         ]
 
     return []
-
-
-def resolution_sort_key(record: dict[str, Any]) -> float:
-    """Clé de tri numérique des résolutions."""
-
-    value = finite(record.get("resolution"))
-
-    if value is None:
-        return -math.inf
-
-    return value
 
 
 def markdown_table(
     headers: list[str],
     rows: list[list[Any]],
 ) -> str:
-    """Construit un tableau Markdown avec échappement des séparateurs."""
+    """Construit un tableau Markdown."""
 
     if not headers:
         raise ValueError(
-            "Un tableau Markdown doit avoir au moins une colonne."
+            "Un tableau Markdown doit avoir des colonnes."
         )
 
     lines = [
@@ -536,10 +417,10 @@ def markdown_table(
     ]
 
     for row in rows:
+
         if len(row) != len(headers):
             raise ValueError(
-                "Une ligne de tableau ne correspond pas "
-                "au nombre de colonnes."
+                "Une ligne ne correspond pas au nombre de colonnes."
             )
 
         values = [
@@ -557,16 +438,22 @@ def markdown_table(
     return "\n".join(lines)
 
 
-# ---------------------------------------------------------------------
-# GÉNÉRATION DU DOCUMENT
-# ---------------------------------------------------------------------
+def resolution_key(record: dict[str, Any]) -> float:
+    """Clé numérique pour trier les résolutions."""
+
+    value = finite(record.get("resolution"))
+
+    return value if value is not None else -math.inf
+
+
+# =====================================================================
+# DOCUMENT MARKDOWN
+# =====================================================================
 
 def build_document(
-    root: Path,
     loaded: dict[str, dict[str, Any]],
     inventory: list[dict[str, Any]],
 ) -> str:
-    """Construit le rapport Markdown à partir des données chargées."""
 
     generated = datetime.now(timezone.utc).isoformat()
 
@@ -575,34 +462,36 @@ def build_document(
     def add(value: str = "") -> None:
         parts.append(value)
 
-    # ---------------------------------------------------------
-    # En-tête
-    # ---------------------------------------------------------
+    # -----------------------------------------------------------------
+    # EN-TÊTE
+    # -----------------------------------------------------------------
 
     add(
         "# KNO — Validation numérique exploratoire "
         "du profil de Cauchy en géométrie de Kerr"
     )
     add()
+
     add(f"**Date des expériences :** {DATE_TAG}")
     add(f"**Document généré en UTC :** {generated}")
     add("**Statut :** reproductibilité numérique exploratoire")
     add("**Configuration de référence :** Kerr, M = 1, a = 0,5")
     add()
+
     add("---")
     add()
 
-    # ---------------------------------------------------------
-    # 1. Objet
-    # ---------------------------------------------------------
+    # -----------------------------------------------------------------
+    # 1. OBJET
+    # -----------------------------------------------------------------
 
     add("## 1. Objet")
     add()
 
     add(
-        "Cette synthèse est générée à partir des six rapports JSON "
-        "et des six fichiers CSV des audits. Les tableaux ci-dessous "
-        "sont construits depuis les fichiers effectivement chargés."
+        "Cette synthèse est construite à partir des six rapports JSON "
+        "et des six fichiers CSV des audits. Les valeurs numériques "
+        "proviennent des fichiers chargés par le générateur."
     )
     add()
 
@@ -612,7 +501,7 @@ def build_document(
     add()
 
     add(
-        "Le profil construit utilise la transformation "
+        "Le profil étudié utilise la transformation "
         r"$R_{\mathrm{amp}}=|\psi|/\sqrt{r^2+a^2}$ "
         "et l'opérateur radial retenu dans le modèle."
     )
@@ -625,17 +514,16 @@ def build_document(
     )
     add()
 
-    # ---------------------------------------------------------
-    # 2. Inventaire
-    # ---------------------------------------------------------
+    # -----------------------------------------------------------------
+    # 2. INVENTAIRE
+    # -----------------------------------------------------------------
 
-    add("## 2. Inventaire et provenance des fichiers")
+    add("## 2. Inventaire et provenance")
     add()
 
     add(
-        "Les empreintes SHA-256 identifient les fichiers présents "
-        "au moment de la génération. Elles permettent de comparer "
-        "ultérieurement les versions utilisées."
+        "Les empreintes SHA-256 identifient les fichiers effectivement "
+        "utilisés au moment de la génération."
     )
     add()
 
@@ -657,15 +545,14 @@ def build_document(
 
     add(
         "Les CSV sont conservés comme données de traçabilité. "
-        "Ils sont lus automatiquement par ce générateur ; "
-        "il n'est pas nécessaire de les ouvrir pour consulter "
-        "les conclusions."
+        "Le générateur les lit automatiquement. Il n'est pas "
+        "nécessaire de les ouvrir pour consulter les résultats."
     )
     add()
 
-    # ---------------------------------------------------------
-    # 3. Configuration
-    # ---------------------------------------------------------
+    # -----------------------------------------------------------------
+    # 3. CONFIGURATION
+    # -----------------------------------------------------------------
 
     initial_report = loaded["initial_current"]["report"]
     parameters = initial_report.get("parameters", {})
@@ -674,42 +561,15 @@ def build_document(
     add()
 
     parameter_rows = [
-        [
-            "Masse Kerr M",
-            get_value(parameters, "M", default=1),
-        ],
-        [
-            "Paramètre de spin a",
-            get_value(parameters, "a", default=0.5),
-        ],
-        [
-            "Fréquence omega",
-            get_value(parameters, "omega", default=0.8),
-        ],
-        [
-            "Nombre angulaire l",
-            get_value(parameters, "l", default=1),
-        ],
-        [
-            "Nombre azimutal m",
-            get_value(parameters, "m", default=1),
-        ],
-        [
-            "Masse modale mu",
-            get_value(parameters, "mu", default=0),
-        ],
-        [
-            "Points",
-            get_value(parameters, "points", default=57600),
-        ],
-        [
-            "Tolérance relative",
-            get_value(parameters, "rtol", default=1e-11),
-        ],
-        [
-            "Tolérance absolue",
-            get_value(parameters, "atol", default=1e-13),
-        ],
+        ["Masse Kerr M", get_value(parameters, "M", default=1)],
+        ["Paramètre de spin a", get_value(parameters, "a", default=0.5)],
+        ["Fréquence omega", get_value(parameters, "omega", default=0.8)],
+        ["Nombre angulaire l", get_value(parameters, "l", default=1)],
+        ["Nombre azimutal m", get_value(parameters, "m", default=1)],
+        ["Masse modale mu", get_value(parameters, "mu", default=0)],
+        ["Points", get_value(parameters, "points", default=57600)],
+        ["Tolérance relative", get_value(parameters, "rtol", default=1e-11)],
+        ["Tolérance absolue", get_value(parameters, "atol", default=1e-13)],
     ]
 
     add(markdown_table(
@@ -724,19 +584,31 @@ def build_document(
     )
     add()
 
-    # ---------------------------------------------------------
-    # 4. Raffinement du maillage
-    # ---------------------------------------------------------
+    # -----------------------------------------------------------------
+    # 4. RAFFINEMENT DU MAILLAGE
+    # -----------------------------------------------------------------
 
     grid = loaded["grid_refinement"]["report"]
-    grid_runs = get_run_records(grid)
+    grid_runs = get_list(grid, "runs")
 
-    add("## 4. Raffinement de la résolution spatiale")
+    add("## 4. Raffinement du maillage")
+    add()
+
+    add(
+        "Cette campagne est distincte de la campagne de "
+        "représentabilité présentée à la section 5."
+    )
+    add()
+
+    add(
+        "Indicateur de validation scientifique enregistré dans "
+        f"le rapport source : **{grid.get('scientific_validation', 'non renseigné')}**."
+    )
     add()
 
     if grid_runs:
-        add("### Résultats par résolution")
-        add()
+
+        grid_runs.sort(key=resolution_key)
 
         grid_rows = []
 
@@ -763,16 +635,17 @@ def build_document(
         ))
         add()
 
-        # -----------------------------------------------------
+        # -------------------------------------------------------------
         # Déplacements entre résolutions
-        # -----------------------------------------------------
+        # -------------------------------------------------------------
 
-        add("### Déplacements entre les résolutions")
+        add("### Déplacements entre résolutions")
         add()
 
         displacement_rows = []
 
         for index in range(1, len(grid_runs)):
+
             previous = grid_runs[index - 1]
             current = grid_runs[index]
 
@@ -788,11 +661,17 @@ def build_document(
             delta_log_values = []
 
             for item in differences:
+
                 if not isinstance(item, dict):
                     continue
 
-                delta_r = finite(item.get("delta_r_star"))
-                delta_log = finite(item.get("delta_log10_eps"))
+                delta_r = finite(
+                    item.get("delta_r_star")
+                )
+
+                delta_log = finite(
+                    item.get("delta_log10_eps")
+                )
 
                 if delta_r is not None:
                     delta_r_values.append(abs(delta_r))
@@ -823,22 +702,23 @@ def build_document(
             ])
 
         if displacement_rows:
+
             add(markdown_table(
                 [
                     "Comparaison",
-                    "Écart absolu maximal en r*",
-                    "Écart absolu maximal en log10(epsilon)",
+                    "Écart maximal en r*",
+                    "Écart maximal en log10(epsilon)",
                     "Orientations conservées",
                 ],
                 displacement_rows,
             ))
             add()
 
-        # -----------------------------------------------------
-        # Profils normalisés
-        # -----------------------------------------------------
+        # -------------------------------------------------------------
+        # Comparaison des profils normalisés
+        # -------------------------------------------------------------
 
-        add("### Comparaison des profils normalisés")
+        add("### Profils normalisés")
         add()
 
         profile_rows = []
@@ -868,17 +748,13 @@ def build_document(
         ))
         add()
 
-        # -----------------------------------------------------
-        # Vérifications complémentaires
-        # -----------------------------------------------------
-
         if all(
             run.get("z_strictly_decreasing") is True
             for run in grid_runs
         ):
             add(
                 "La coordonnée logarithmique z reste strictement "
-                "décroissante dans tous les calculs de cette campagne."
+                "décroissante dans les calculs de cette campagne."
             )
             add()
 
@@ -887,71 +763,58 @@ def build_document(
             for run in grid_runs
         ]
 
-        if counts and all(
-            count == counts[0]
-            for count in counts
-        ):
+        if counts and all(count == counts[0] for count in counts):
             add(
-                f"Les {counts[0]} transitions sont retrouvées "
-                f"à chacune des {len(grid_runs)} résolutions "
+                f"Le même nombre de transitions ({counts[0]}) "
+                f"est retrouvé aux {len(grid_runs)} résolutions "
                 "de cette campagne."
             )
             add()
 
-        if len(displacement_rows) >= 2:
-            first_max = finite(displacement_rows[0][1])
-            second_max = finite(displacement_rows[1][1])
-
-            if (
-                first_max is not None
-                and second_max is not None
-                and second_max < first_max
-            ):
-                add(
-                    "Le déplacement maximal des positions interpolées "
-                    "en r* diminue entre les deux derniers "
-                    "raffinements successifs."
-                )
-                add()
-
         add(
-            "La dérive relative du wronskien est rapportée "
-            "pour chaque résolution dans le tableau précédent."
-        )
-        add()
-
-        add(
-            "Cette campagne contient trois résolutions : "
+            "Cette campagne comporte trois résolutions : "
             "7 200, 14 400 et 28 800 points."
         )
         add()
 
         add(
-            "**Interprétation :** ces comparaisons documentent "
-            "la stabilité numérique des transitions dans les "
-            "résolutions testées. L'écart du profil normalisé "
-            "n'est pas strictement monotone entre les trois "
-            "résolutions. Ce test ne constitue pas une validation "
-            "physique indépendante de l'opérateur Q."
+            "**Interprétation :** les déplacements interpolés et "
+            "les différences de profils documentent la stabilité "
+            "numérique dans les résolutions testées. L'écart maximal "
+            "du profil normalisé n'est pas strictement monotone. "
+            "Ces résultats ne valident pas indépendamment la "
+            "formule physique de Q."
         )
 
     else:
         add(
-            "Le rapport de raffinement ne contient pas de liste "
-            "de calculs exploitable sous la clé runs."
+            "Aucune liste de calculs exploitable n'a été trouvée "
+            "sous la clé runs."
         )
 
     add()
 
-    # ---------------------------------------------------------
-    # 5. Représentabilité radiale
-    # ---------------------------------------------------------
+    # -----------------------------------------------------------------
+    # 5. REPRÉSENTABILITÉ RADIALE
+    # -----------------------------------------------------------------
 
     rep = loaded["representability"]["report"]
-    rep_records = get_records(rep)
+    rep_records = get_list(rep, "results")
+
+    rep_records.sort(key=resolution_key)
 
     add("## 5. Représentabilité radiale")
     add()
+
+    resolutions = rep.get("resolutions", [])
+
+    if resolutions:
+        add(
+            "Résolutions enregistrées : "
+            + ", ".join(str(value) for value in resolutions)
+            + "."
+        )
+        add()
 
     rep_rows = []
 
@@ -959,9 +822,7 @@ def build_document(
         rep_rows.append([
             get_value(record, "resolution", default="—"),
             get_value(record, "nonrepresentable_points", default="—"),
-            percent(
-                record.get("nonrepresentable_fraction"),
-            ),
+            percent(record.get("nonrepresentable_fraction")),
             get_value(record, "plateau_steps", default="—"),
             get_value(record, "transitions_count", default="—"),
         ])
@@ -977,123 +838,155 @@ def build_document(
             ],
             rep_rows,
         ))
-    else:
-        add(
-            "Les détails sont conservés dans le rapport JSON "
-            "de représentabilité."
-        )
-
-    add()
+        add()
 
     add(
         "La coordonnée logarithmique z conserve l'ordre de "
-        "l'inversion lorsque r perd sa résolution en float64. "
-        "Le calcul de Delta doit utiliser les offsets :"
+        "l'inversion lorsque r atteint sa limite de résolution "
+        "en float64. Le calcul de Delta utilise les offsets :"
     )
     add()
 
     add(r"\[\Delta=-\epsilon_-\epsilon_+.\]")
     add()
 
-    # ---------------------------------------------------------
-    # Transitions détaillées de la résolution maximale
-    # ---------------------------------------------------------
+    # -------------------------------------------------------------
+    # Classification détaillée de la résolution maximale
+    # -------------------------------------------------------------
 
     if rep_records:
-        records_with_resolution = [
-            item
-            for item in rep_records
-            if finite(item.get("resolution")) is not None
-        ]
 
-        if records_with_resolution:
-            final_record = max(
-                records_with_resolution,
-                key=resolution_sort_key,
-            )
+        final_record = max(
+            rep_records,
+            key=resolution_key,
+        )
 
-            transitions = final_record.get(
-                "transitions",
-                [],
-            )
+        transitions = final_record.get(
+            "transitions",
+            [],
+        )
 
-            if isinstance(transitions, list) and transitions:
-                rows = []
+        if isinstance(transitions, list) and transitions:
 
-                for item in transitions:
-                    if not isinstance(item, dict):
-                        continue
+            rows = []
 
-                    rows.append([
-                        get_value(item, "number", default="—"),
-                        (
-                            str(get_value(item, "sign_before", default="?"))
-                            + " → "
-                            + str(get_value(item, "sign_after", default="?"))
-                        ),
-                        fmt(
-                            get_value(
-                                item,
-                                "log10_eps_minus",
-                            )
-                        ),
-                        fmt(
-                            get_value(
-                                item,
-                                "r_star",
-                            )
-                        ),
-                        get_value(
-                            item,
-                            "zone",
-                            "classification",
-                            default="—",
-                        ),
-                        get_value(
-                            item,
-                            "plateau_bracket",
-                            default=False,
-                        ),
-                    ])
+            for item in transitions:
 
-                if rows:
-                    add(
-                        "### Classification détaillée "
-                        "des transitions à la résolution maximale"
-                    )
-                    add()
+                if not isinstance(item, dict):
+                    continue
 
+                rows.append([
+                    get_value(item, "number", default="—"),
+                    (
+                        str(get_value(item, "sign_before", default="?"))
+                        + " → "
+                        + str(get_value(item, "sign_after", default="?"))
+                    ),
+                    fmt(item.get("log10_eps_minus")),
+                    fmt(item.get("r_star")),
+                    get_value(item, "zone", default="—"),
+                    get_value(item, "plateau_bracket", default=False),
+                ])
+
+            if rows:
+
+                add(
+                    "### Classification détaillée à la résolution "
+                    f"{final_record.get('resolution', 'maximale')}"
+                )
+                add()
+
+                add(markdown_table(
+                    [
+                        "N°",
+                        "Signe",
+                        "log10(epsilon-)",
+                        "r*",
+                        "Zone",
+                        "Plateau",
+                    ],
+                    rows,
+                ))
+                add()
+
+                zone_counts = Counter(
+                    item.get("zone")
+                    for item in transitions
+                    if isinstance(item, dict)
+                )
+
+                add("Répartition des classifications détaillées :")
+                add()
+
+                zone_rows = [
+                    [zone, count]
+                    for zone, count in sorted(zone_counts.items())
+                ]
+
+                if zone_rows:
                     add(markdown_table(
-                        [
-                            "N°",
-                            "Signe",
-                            "log10(epsilon-)",
-                            "r*",
-                            "Zone",
-                            "Plateau",
-                        ],
-                        rows,
+                        ["Classification", "Nombre de transitions"],
+                        zone_rows,
                     ))
                     add()
 
-    add(
-        "**Réserve :** le rapport agrégé initial comportait "
-        "une incohérence dans le compteur des transitions "
-        "avant la zone non représentable. Les classifications "
-        "détaillées doivent être privilégiées."
-    )
-    add()
+    # -------------------------------------------------------------
+    # Anomalie du compteur agrégé
+    # -------------------------------------------------------------
 
-    add(
-        "Cette campagne comporte quatre résolutions distinctes "
-        "de celles utilisées dans le raffinement de maillage "
-        "présenté à la section 4."
-    )
-    add()
+    if rep_records:
 
-    # ---------------------------------------------------------
-    # 6. Opérateur radial
-    # ---------------------------------------------------------
+        aggregate_count = final_record.get(
+            "transitions_before_nonrepresentable_zone"
+        )
+
+        detailed_before = zone_counts.get(
+            "avant_la_zone_non_representable",
+            0,
+        )
+
+        detailed_plateau_before = zone_counts.get(
+            "plateau_r_avant_zone_non_representable",
+            0,
+        )
+
+        add("### Cohérence des métadonnées")
+        add()
+
+        add(
+            "Le compteur agrégé `transitions_before_nonrepresentable_zone` "
+            f"indique **{aggregate_count}**, alors que les classifications "
+            "détaillées donnent :"
+        )
+        add()
+
+        add(
+            f"- {detailed_before} transitions classées "
+            "`avant_la_zone_non_representable`."
+        )
+
+        add(
+            f"- {detailed_plateau_before} transition(s) classée(s) "
+            "`plateau_r_avant_zone_non_representable`."
+        )
+
+        add(
+            f"- {zone_counts.get('zone_non_representable', 0)} "
+            "transition(s) classée(s) dans la zone non représentable."
+        )
+        add()
+
+        add(
+            "Les valeurs agrégées et les classifications détaillées "
+            "sont conservées distinctement. Les classifications "
+            "individuelles doivent être privilégiées pour "
+            "l'interprétation des transitions."
+        )
+        add()
+
+    # -----------------------------------------------------------------
+    # 6. CONDITIONNEMENT DE L'OPÉRATEUR
+    # -----------------------------------------------------------------
 
     operator = loaded["operator_terms"]["report"]
 
@@ -1106,9 +999,24 @@ def build_document(
     )
     add()
 
+    operator_counts = operator.get("transition_counts", {})
+
+    if isinstance(operator_counts, dict) and operator_counts:
+
+        operator_rows = [
+            [name, value]
+            for name, value in operator_counts.items()
+        ]
+
+        add(markdown_table(
+            ["Classification", "Nombre"],
+            operator_rows,
+        ))
+        add()
+
     add(
-        "Le rapport de compensation utilisé pour deux contributions "
-        "T1 et T2 est :"
+        "Le rapport de compensation des contributions T1 et T2 "
+        "est défini par :"
     )
     add()
 
@@ -1116,40 +1024,63 @@ def build_document(
     add()
 
     add(
-        "Une valeur faible indique une compensation importante. "
-        "Les valeurs détaillées aux deux extrémités de chaque "
-        "intervalle sont conservées dans le rapport JSON et le CSV."
+        "Une valeur faible indique une forte compensation "
+        "numérique entre les deux termes."
     )
     add()
 
-    q_difference = get_value(
+    q_abs = get_value(
         operator,
         "q_reconstruction_max_abs_difference",
     )
 
-    if q_difference is not None:
-        add(
-            "Écart absolu maximal de reproduction de Q : "
-            f"{fmt(q_difference, 12)}."
-        )
-        add()
+    q_rel = get_value(
+        operator,
+        "q_reconstruction_max_relative_difference",
+    )
 
     add(
-        "Cette reproduction vérifie la fidélité de la transcription "
-        "du calcul existant ; elle ne constitue pas une validation "
-        "indépendante de la formule physique."
+        "Écart absolu maximal de reconstruction de Q : "
+        f"{fmt(q_abs, 12)}."
+    )
+
+    add(
+        "Écart relatif maximal de reconstruction de Q : "
+        f"{fmt(q_rel, 12)}."
     )
     add()
 
-    # ---------------------------------------------------------
-    # 7. Conservation du courant
-    # ---------------------------------------------------------
+    add(
+        "La reconstruction vérifie la fidélité de la transcription "
+        "numérique du calcul utilisé. Elle ne constitue pas une "
+        "validation indépendante de la formule physique."
+    )
+    add()
+
+    # -----------------------------------------------------------------
+    # 7. IDENTITÉ ET CONSERVATION DU COURANT
+    # -----------------------------------------------------------------
 
     current_report = loaded["current_identity"]["report"]
-    current = current_report.get("current", {})
-    counts = current_report.get("transition_counts", {})
 
-    add("## 7. Conservation du courant radial")
+    current = current_report.get("current", {})
+
+    current_counts = current_report.get(
+        "transition_counts",
+        {},
+    )
+
+    second_comparison = current_report.get(
+        "second_derivative_comparison",
+        {},
+    )
+
+    q_comparison = current_report.get(
+        "Q_comparison",
+        {},
+    )
+
+    add("## 7. Identité et conservation du courant")
     add()
 
     add(r"\[J=\operatorname{Im}(\psi^*\psi').\]")
@@ -1158,57 +1089,141 @@ def build_document(
     add(markdown_table(
         ["Mesure", "Valeur"],
         [
-            [
-                "Courant médian",
-                fmt(current.get("median"), 15),
-            ],
-            [
-                "Courant moyen",
-                fmt(current.get("mean"), 15),
-            ],
-            [
-                "Courant minimal",
-                fmt(current.get("minimum"), 15),
-            ],
-            [
-                "Courant maximal",
-                fmt(current.get("maximum"), 15),
-            ],
+            ["Courant médian", fmt(current.get("median"), 15)],
+            ["Courant moyen", fmt(current.get("mean"), 15)],
+            ["Courant minimal", fmt(current.get("minimum"), 15)],
+            ["Courant maximal", fmt(current.get("maximum"), 15)],
             [
                 "Déviation relative maximale",
                 fmt(
                     current.get(
                         "max_relative_deviation_from_median"
                     ),
-                    8,
+                    12,
                 ),
+            ],
+            [
+                "Étendue relative du courant",
+                fmt(current.get("relative_range"), 12),
             ],
         ],
     ))
     add()
 
-    if isinstance(counts, dict) and counts:
-        add("Transitions par formulation :")
-        add()
+    direct_local = second_comparison.get(
+        "direct_vs_local_current",
+        {},
+    )
 
-        rows = [
-            [method, count]
-            for method, count in counts.items()
-        ]
+    direct_median = second_comparison.get(
+        "direct_vs_median_current",
+        {},
+    )
+
+    add("### Comparaison des dérivées secondes")
+    add()
+
+    add(markdown_table(
+        ["Mesure", "Courant local", "Courant médian"],
+        [
+            [
+                "Écart absolu maximal",
+                fmt(direct_local.get("max_absolute_difference")),
+                fmt(direct_median.get("max_absolute_difference")),
+            ],
+            [
+                "Écart RMS",
+                fmt(direct_local.get("rms_absolute_difference")),
+                fmt(direct_median.get("rms_absolute_difference")),
+            ],
+            [
+                "Erreur relative médiane",
+                fmt(direct_local.get("relative_error_median")),
+                fmt(direct_median.get("relative_error_median")),
+            ],
+            [
+                "Erreur relative maximale",
+                fmt(direct_local.get("relative_error_max")),
+                fmt(direct_median.get("relative_error_max")),
+            ],
+        ],
+    ))
+    add()
+
+    local_q = q_comparison.get(
+        "reference_vs_local_current",
+        {},
+    )
+
+    median_q = q_comparison.get(
+        "reference_vs_median_current",
+        {},
+    )
+
+    add("### Comparaison des profils Q")
+    add()
+
+    add(markdown_table(
+        ["Mesure", "Courant local", "Courant médian"],
+        [
+            [
+                "Erreur relative médiane",
+                fmt(local_q.get("relative_error_median")),
+                fmt(median_q.get("relative_error_median")),
+            ],
+            [
+                "Erreur relative p95",
+                fmt(local_q.get("relative_error_p95")),
+                fmt(median_q.get("relative_error_p95")),
+            ],
+            [
+                "Erreur relative maximale",
+                fmt(local_q.get("relative_error_max")),
+                fmt(median_q.get("relative_error_max")),
+            ],
+        ],
+    ))
+    add()
+
+    if isinstance(current_counts, dict) and current_counts:
+
+        add("Nombre de transitions par formulation :")
+        add()
 
         add(markdown_table(
             ["Formulation", "Transitions"],
-            rows,
+            [
+                [name, count]
+                for name, count in current_counts.items()
+            ],
         ))
         add()
 
-    # ---------------------------------------------------------
-    # 8. Courant initial analytique
-    # ---------------------------------------------------------
+    add(
+        "L'équivalence observée entre les formulations utilisant "
+        "le courant est un résultat numérique de cette simulation. "
+        "Elle ne constitue pas une validation physique indépendante "
+        "du profil Q."
+    )
+    add()
+
+    # -----------------------------------------------------------------
+    # 8. COURANT INITIAL ANALYTIQUE
+    # -----------------------------------------------------------------
 
     initial = loaded["initial_current"]["report"]
+
     initial_current = initial.get("current", {})
-    initial_counts = initial.get("transition_counts", {})
+
+    initial_counts = initial.get(
+        "transition_counts",
+        {},
+    )
+
+    initial_q = initial.get(
+        "Q_metrics",
+        {},
+    )
 
     add("## 8. Courant initial analytique")
     add()
@@ -1216,10 +1231,7 @@ def build_document(
     add(markdown_table(
         ["Mesure", "Valeur"],
         [
-            [
-                "k+",
-                fmt(initial_current.get("k_plus"), 15),
-            ],
+            ["k+", fmt(initial_current.get("k_plus"), 15)],
             [
                 "Courant initial analytique",
                 fmt(initial_current.get("analytic_initial"), 15),
@@ -1229,16 +1241,25 @@ def build_document(
                 fmt(initial_current.get("integrated_first_sample"), 15),
             ],
             [
-                "Courant médian",
+                "Courant médian intégré",
                 fmt(initial_current.get("integrated_median"), 15),
             ],
             [
-                "Écart médiane / initial",
+                "Écart absolu initial / premier point",
+                fmt(
+                    initial_current.get(
+                        "initial_absolute_difference"
+                    ),
+                    12,
+                ),
+            ],
+            [
+                "Écart absolu médiane / initial",
                 fmt(
                     initial_current.get(
                         "median_absolute_difference"
                     ),
-                    8,
+                    12,
                 ),
             ],
             [
@@ -1247,14 +1268,48 @@ def build_document(
                     initial_current.get(
                         "max_relative_deviation_from_initial"
                     ),
-                    8,
+                    12,
                 ),
             ],
         ],
     ))
     add()
 
+    add("### Comparaison des profils Q")
+    add()
+
+    initial_rows = []
+
+    for method, metrics in initial_q.items():
+
+        if not isinstance(metrics, dict):
+            continue
+
+        initial_rows.append([
+            method,
+            fmt(metrics.get("relative_median")),
+            fmt(metrics.get("relative_p95")),
+            fmt(metrics.get("relative_max")),
+        ])
+
+    if initial_rows:
+
+        add(markdown_table(
+            [
+                "Comparaison",
+                "Erreur médiane",
+                "Erreur p95",
+                "Erreur maximale",
+            ],
+            initial_rows,
+        ))
+        add()
+
     if isinstance(initial_counts, dict) and initial_counts:
+
+        add("Transitions par formulation :")
+        add()
+
         add(markdown_table(
             ["Formulation", "Transitions"],
             [
@@ -1264,20 +1319,49 @@ def build_document(
         ))
         add()
 
-    # ---------------------------------------------------------
-    # 9. Sensibilité à la frontière initiale
-    # ---------------------------------------------------------
+    add(
+        "La concordance du courant initial et du premier point "
+        "intégré documente la cohérence de la condition initiale "
+        "dans le calcul considéré."
+    )
+    add()
+
+    # -----------------------------------------------------------------
+    # 9. SENSIBILITÉ À LA FRONTIÈRE INITIALE
+    # -----------------------------------------------------------------
 
     boundary = loaded["initial_boundary"]["report"]
+
     cases = boundary.get("cases", {})
+
+    boundary_positions = boundary.get(
+        "position_comparisons",
+        [],
+    )
 
     add("## 9. Sensibilité à la frontière initiale")
     add()
 
-    rows = []
+    add(
+        "Intervalle commun : "
+        f"{fmt(boundary.get('parameters', {}).get('common_interval', [None, None])[0])}"
+        " à "
+        f"{fmt(boundary.get('parameters', {}).get('common_interval', [None, None])[1])} "
+        "en r*."
+    )
+    add()
+
+    boundary_rows = []
 
     if isinstance(cases, dict):
-        for start, case in cases.items():
+
+        sorted_cases = sorted(
+            cases.items(),
+            key=lambda item: float(item[0]),
+        )
+
+        for start, case in sorted_cases:
+
             if not isinstance(case, dict):
                 continue
 
@@ -1294,15 +1378,13 @@ def build_document(
             if not isinstance(transitions, list):
                 transitions = []
 
-            rows.append([
+            boundary_rows.append([
                 start,
                 case.get("points", "—"),
                 len(transitions),
                 fmt(
-                    case.get(
-                        "current_relative_max_drift"
-                    ),
-                    8,
+                    case.get("current_relative_max_drift"),
+                    10,
                 ),
                 fmt(profile.get("relative_median"), 8),
                 fmt(profile.get("relative_p95"), 8),
@@ -1314,185 +1396,166 @@ def build_document(
                 ),
             ])
 
-    if rows:
+    if boundary_rows:
+
         add(markdown_table(
             [
                 "Départ r*",
                 "Points",
                 "Transitions",
-                "Dérive courant",
+                "Dérive du courant",
                 "Écart médian",
                 "Écart p95",
                 "RMS normalisé",
             ],
-            rows,
+            boundary_rows,
         ))
-    else:
-        add(
-            "Aucun cas exploitable n'est disponible "
-            "dans le rapport de frontière initiale."
-        )
-
-    add()
-
-    add(
-        "Les différences de profils et les déplacements des "
-        "transitions sont évalués sur l'intervalle commun. "
-        "Ces résultats concernent la position finie où la "
-        "condition asymptotique entrante est imposée."
-    )
-    add()
-
-    # ---------------------------------------------------------
-    # 10. Conclusions numériques
-    # ---------------------------------------------------------
-
-    add("## 10. Conclusions numériques")
-    add()
-
-    add(
-        "Pour la configuration de référence, les six audits "
-        "documentent plusieurs aspects complémentaires."
-    )
-    add()
-
-    # Raffinement
-    add("### Raffinement du maillage")
-    add()
-
-    if grid_runs:
-        grid_counts = [
-            run.get("transition_count")
-            for run in grid_runs
-        ]
-
-        if (
-            grid_counts
-            and all(
-                count == grid_counts[0]
-                for count in grid_counts
-            )
-        ):
-            add(
-                f"Le même nombre de transitions "
-                f"({grid_counts[0]}) est retrouvé dans les "
-                f"{len(grid_runs)} résolutions du raffinement."
-            )
-        else:
-            add(
-                "Le nombre de transitions est rapporté séparément "
-                "pour chaque résolution dans la section 4."
-            )
-
         add()
 
-        add(
-            "Les déplacements des positions interpolées et "
-            "les différences de profils sont quantifiés "
-            "dans les tableaux de la section 4."
-        )
-        add()
-
-    # Représentabilité
-    add("### Représentabilité")
-    add()
-
-    if rep_records:
-        rep_counts = [
-            record.get("transitions_count")
-            for record in rep_records
-        ]
-
-        if (
-            rep_counts
-            and all(
-                count == rep_counts[0]
-                for count in rep_counts
-            )
-        ):
-            add(
-                f"Le nombre de transitions rapporté "
-                f"({rep_counts[0]}) reste identique dans les "
-                f"{len(rep_records)} résolutions de cette campagne."
-            )
-        else:
-            add(
-                "Les nombres de transitions et les points "
-                "non représentables sont détaillés à la section 5."
-            )
-
-        add()
-
-    # Courant
-    add("### Courant")
-    add()
-
-    max_deviation = finite(
-        current.get("max_relative_deviation_from_median")
-    )
-
-    if max_deviation is not None:
-        add(
-            "La déviation relative maximale du courant par "
-            f"rapport à sa médiane est de {scientific(max_deviation)}."
-        )
-        add()
-
-    initial_deviation = finite(
-        initial_current.get(
-            "max_relative_deviation_from_initial"
-        )
-    )
-
-    if initial_deviation is not None:
-        add(
-            "La déviation relative maximale du courant intégré "
-            "par rapport à sa valeur initiale analytique est de "
-            f"{scientific(initial_deviation)}."
-        )
-        add()
-
-    # Frontière initiale
-    add("### Frontière initiale")
-    add()
-
-    boundary_positions = boundary.get(
-        "position_comparisons",
-        [],
-    )
+    # -------------------------------------------------------------
+    # Déplacements des transitions
+    # -------------------------------------------------------------
 
     if isinstance(boundary_positions, list) and boundary_positions:
-        add(
-            "Les déplacements des transitions entre les positions "
-            "initiales testées sont enregistrés dans le rapport "
-            "JSON et les résultats correspondants."
-        )
-        add()
-    else:
-        add(
-            "La comparaison des profils sur l'intervalle commun "
-            "est présentée à la section 9."
-        )
-        add()
 
-    # ---------------------------------------------------------
-    # 11. Limites scientifiques
-    # ---------------------------------------------------------
+        grouped_positions: dict[float, list[dict[str, Any]]] = {}
+
+        for item in boundary_positions:
+
+            if not isinstance(item, dict):
+                continue
+
+            start = finite(item.get("start"))
+
+            if start is None:
+                continue
+
+            grouped_positions.setdefault(start, []).append(item)
+
+        position_rows = []
+
+        for start in sorted(grouped_positions):
+
+            records = grouped_positions[start]
+
+            delta_r = [
+                abs(value)
+                for item in records
+                if (
+                    value := finite(
+                        item.get("delta_r_star")
+                    )
+                ) is not None
+            ]
+
+            delta_log = [
+                abs(value)
+                for item in records
+                if (
+                    value := finite(
+                        item.get("delta_log10_eps_minus")
+                    )
+                ) is not None
+            ]
+
+            position_rows.append([
+                fmt(start),
+                scientific(max(delta_r)) if delta_r else "—",
+                scientific(max(delta_log)) if delta_log else "—",
+            ])
+
+        if position_rows:
+
+            add("### Déplacements maximaux par rapport au départ de référence")
+            add()
+
+            add(markdown_table(
+                [
+                    "Départ comparé",
+                    "Déplacement maximal en r*",
+                    "Déplacement maximal en log10(epsilon-)",
+                ],
+                position_rows,
+            ))
+            add()
+
+    add(
+        "Cette expérience évalue la sensibilité numérique à la "
+        "position finie où la condition asymptotique entrante "
+        "est imposée. Elle ne démontre pas à elle seule la "
+        "validité physique du potentiel radial."
+    )
+    add()
+
+    # -----------------------------------------------------------------
+    # 10. SYNTHÈSE DES RÉSULTATS
+    # -----------------------------------------------------------------
+
+    add("## 10. Synthèse des résultats numériques")
+    add()
+
+    add(
+        "Les six campagnes documentent plusieurs propriétés "
+        "numériques distinctes :"
+    )
+    add()
+
+    add(
+        "1. Le raffinement du maillage examine la stabilité "
+        "des transitions aux résolutions 7 200, 14 400 et 28 800."
+    )
+
+    add(
+        "2. L'étude de représentabilité examine séparément "
+        "quatre résolutions, jusqu'à 57 600 points."
+    )
+
+    add(
+        "3. L'étude de l'opérateur compare les contributions "
+        "numériques et la reconstruction de Q."
+    )
+
+    add(
+        "4. L'identité du courant compare plusieurs formulations "
+        "de la dérivée seconde de l'amplitude."
+    )
+
+    add(
+        "5. Le courant initial analytique est comparé au courant "
+        "produit par l'intégration."
+    )
+
+    add(
+        "6. La frontière initiale est déplacée afin d'évaluer "
+        "la sensibilité des résultats sur un intervalle commun."
+    )
+
+    add()
+
+    add(
+        "Ces éléments constituent une documentation de "
+        "reproductibilité numérique pour la configuration étudiée."
+    )
+    add()
+
+    # -----------------------------------------------------------------
+    # 11. LIMITES SCIENTIFIQUES
+    # -----------------------------------------------------------------
 
     add("## 11. Limites scientifiques")
     add()
 
     add(
-        "La dérivation physique de W, la définition complète "
-        "du champ, la transformation radiale et l'opérateur "
-        "retenu nécessitent une validation indépendante."
+        "La dérivation physique de W, la définition complète du champ, "
+        "la transformation radiale et l'opérateur retenu nécessitent "
+        "une validation indépendante."
     )
     add()
 
     add(
         "Les transitions situées dans la région où r n'est plus "
         "représentable distinctement en float64 doivent être "
-        "interprétées avec cette limite de précision à l'esprit. "
+        "interprétées en tenant compte de cette limite de précision. "
         "Leur stabilité en z et en r* ne suffit pas à valider "
         "indépendamment l'opérateur radial."
     )
@@ -1505,46 +1568,52 @@ def build_document(
     add()
 
     add(
-        "Une seule configuration de spin, fréquence et mode "
-        "est documentée ici. Les transitions observées ne "
-        "constituent pas une loi universelle démontrée."
+        "Une seule configuration de spin, de fréquence et de mode "
+        "est documentée dans ce dossier. Les transitions observées "
+        "ne constituent pas une loi universelle démontrée."
     )
     add()
 
-    # ---------------------------------------------------------
-    # 12. Anomalies de métadonnées
-    # ---------------------------------------------------------
+    # -----------------------------------------------------------------
+    # 12. ANOMALIES DE MÉTADONNÉES
+    # -----------------------------------------------------------------
 
     add("## 12. Anomalies de métadonnées")
     add()
 
     add(
-        "Le rapport agrégé initial de représentabilité comporte "
-        "une incohérence avec les classifications détaillées. "
-        "Le compteur agrégé ne doit donc pas être interprété "
-        "sans examiner les transitions individuelles."
+        "Le rapport agrégé de représentabilité comporte une "
+        "incohérence entre le compteur des transitions avant "
+        "la zone non représentable et les classifications "
+        "individuelles détaillées."
     )
     add()
 
     add(
-        "Le champ `r_plateau` d'une première version de l'audit "
-        "d'identité du courant ne testait pas correctement "
-        "l'égalité entre deux rayons adjacents. La correction "
-        "du script doit être distinguée des résultats historiques "
-        "produits par cette première version."
+        "Le champ `r_plateau` du rapport historique de l'audit "
+        "d'identité du courant indique une valeur incohérente "
+        "pour les transitions. Le code original ne vérifiait pas "
+        "correctement l'égalité entre les deux rayons adjacents."
     )
     add()
 
     add(
-        "Les rapports historiques sont conservés comme données "
-        "de traçabilité. Leur contenu n'est pas réécrit "
-        "par ce générateur."
+        "Les rapports historiques sont conservés sans modification. "
+        "Les corrections apportées aux scripts d'audit doivent "
+        "être distinguées des résultats historiques déjà enregistrés."
     )
     add()
 
-    # ---------------------------------------------------------
-    # 13. Statut final
-    # ---------------------------------------------------------
+    add(
+        "La concordance de reconstruction de Q dans l'audit "
+        "de l'opérateur constitue une vérification numérique "
+        "interne, et non une validation indépendante de la formule."
+    )
+    add()
+
+    # -----------------------------------------------------------------
+    # 13. STATUT FINAL
+    # -----------------------------------------------------------------
 
     add("## 13. Statut final")
     add()
@@ -1556,23 +1625,25 @@ def build_document(
     add()
 
     add(
-        "Les audits documentent le raffinement du maillage, "
+        "Le dossier documente le comportement du maillage, "
         "la représentabilité radiale, le conditionnement "
         "de l'opérateur, l'identité du courant et la sensibilité "
-        "à la condition initiale."
+        "aux conditions initiales."
     )
     add()
 
     add(
-        "La limite de représentabilité de r, le conditionnement "
-        "de l'opérateur et sa validité physique indépendante "
-        "restent à examiner."
+        "La validité physique indépendante de la construction "
+        "de Q, le traitement de la région de perte de représentabilité "
+        "et la généralisation à d'autres configurations restent "
+        "à examiner."
     )
     add()
 
     add(
-        "Ce dossier ne constitue ni une validation physique de Q, "
-        "ni une loi asymptotique universelle, ni une validation TRL 4."
+        "Ce dossier ne constitue ni une validation physique "
+        "de Q, ni une loi asymptotique universelle, ni une "
+        "validation TRL 4."
     )
     add()
 
@@ -1588,15 +1659,16 @@ def build_document(
     return "\n".join(parts) + "\n"
 
 
-# ---------------------------------------------------------------------
+# =====================================================================
 # PROGRAMME PRINCIPAL
-# ---------------------------------------------------------------------
+# =====================================================================
 
 def main() -> int:
+
     parser = argparse.ArgumentParser(
         description=(
             "Génère la synthèse numérique Cauchy/Kerr "
-            "à partir des audits."
+            "à partir des six audits."
         )
     )
 
@@ -1618,9 +1690,11 @@ def main() -> int:
 
     args = parser.parse_args()
 
-    # Le fichier se trouve sous :
-    # <racine>/experiments/cauchy_validation/
-    # parents[2] correspond donc à la racine du dépôt.
+    # Fichier :
+    # <racine>/experiments/cauchy_validation/build_...py
+    #
+    # parents[2] correspond à la racine du dépôt.
+
     root = Path(__file__).resolve().parents[2]
 
     print("=== INVENTAIRE DES DONNÉES ===")
@@ -1631,6 +1705,7 @@ def main() -> int:
     print(f"Fichiers inventoriés : {len(inventory)}")
 
     if problems:
+
         for problem in problems:
             print(
                 "[ERREUR]",
@@ -1639,7 +1714,7 @@ def main() -> int:
             )
 
         print(
-            "Génération annulée : données manquantes, ambiguës "
+            "Génération annulée : données manquantes "
             "ou invalides.",
             file=sys.stderr,
         )
@@ -1647,21 +1722,33 @@ def main() -> int:
         return 2
 
     if len(loaded) != len(DATASETS):
+
         print(
             "Génération annulée : les six ensembles "
-            "de données ne sont pas disponibles.",
+            "ne sont pas disponibles.",
             file=sys.stderr,
         )
 
         return 2
 
-    # ---------------------------------------------------------
-    # Destination
-    # ---------------------------------------------------------
+    if len(inventory) != 18:
+
+        print(
+            "Génération annulée : l'inventaire ne contient "
+            "pas les 18 fichiers attendus.",
+            file=sys.stderr,
+        )
+
+        return 2
+
+    # -----------------------------------------------------------------
+    # DESTINATION
+    # -----------------------------------------------------------------
 
     output = args.output
 
     if output is None:
+
         output = (
             root
             / "docs"
@@ -1670,6 +1757,7 @@ def main() -> int:
         )
 
     elif not output.is_absolute():
+
         output = root / output
 
     output.parent.mkdir(
@@ -1680,6 +1768,7 @@ def main() -> int:
     output = output.resolve()
 
     if output.exists() and not args.overwrite:
+
         print(
             f"Destination existante : {output}",
             file=sys.stderr,
@@ -1692,21 +1781,23 @@ def main() -> int:
 
         return 3
 
-    # ---------------------------------------------------------
-    # Construction du document
-    # ---------------------------------------------------------
+    # -----------------------------------------------------------------
+    # CONSTRUCTION DU DOCUMENT
+    # -----------------------------------------------------------------
 
     document = build_document(
-        root,
         loaded,
         inventory,
     )
 
+    # -----------------------------------------------------------------
+    # ÉCRITURE ATOMIQUE
+    # -----------------------------------------------------------------
+
     temporary: Path | None = None
 
     try:
-        # Utilise un nom temporaire unique.
-        # Un fichier temporaire préexistant n'est jamais supprimé.
+
         with tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
@@ -1716,6 +1807,7 @@ def main() -> int:
             dir=output.parent,
             delete=False,
         ) as handle:
+
             temporary = Path(handle.name)
 
             handle.write(document)
@@ -1725,15 +1817,16 @@ def main() -> int:
         temporary = None
 
     finally:
+
         if (
             temporary is not None
             and temporary.exists()
         ):
             temporary.unlink()
 
-    # ---------------------------------------------------------
-    # Bilan
-    # ---------------------------------------------------------
+    # -----------------------------------------------------------------
+    # BILAN
+    # -----------------------------------------------------------------
 
     print()
     print("=== SYNTHÈSE GÉNÉRÉE ===")
@@ -1741,8 +1834,9 @@ def main() -> int:
     print("Caractères :", len(document))
     print("SHA-256 :", sha256_file(output))
     print("Audits utilisés :", len(loaded))
-    print("Résultats JSON lus :", len(loaded))
+    print("Rapports JSON lus :", len(loaded))
     print("CSV lus :", len(loaded))
+    print("Fichiers inventoriés :", len(inventory))
     print("GÉNÉRATION TERMINÉE")
 
     return 0
