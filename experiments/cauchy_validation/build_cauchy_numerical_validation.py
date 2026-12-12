@@ -1,13 +1,14 @@
+
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 
 """
 KNO — Générateur de synthèse scientifique Cauchy/Kerr.
 
-Lit les six rapports JSON et les six CSV présents dans :
+Lit les six rapports JSON et les six fichiers CSV présents dans :
 experiments/cauchy_validation/results/2026-12-10/
 
-Contrôle les sources, construit un inventaire SHA-256 et produit
+Vérifie les sources, construit un inventaire SHA-256 et produit
 une synthèse Markdown en français.
 
 Les rapports JSON et les CSV sources ne sont jamais modifiés.
@@ -89,6 +90,10 @@ DATASETS = {
     },
 }
 
+
+# =============================================================
+# UTILITAIRES
+# =============================================================
 
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
@@ -257,6 +262,10 @@ def markdown_table(
     return "\n".join(lines)
 
 
+# =============================================================
+# INVENTAIRE DES SIX AUDITS
+# =============================================================
+
 def build_dataset_inventory(
     root: Path,
 ) -> tuple[dict, list[dict], list[str]]:
@@ -357,6 +366,10 @@ def build_dataset_inventory(
     return loaded, inventory, problems
 
 
+# =============================================================
+# VALIDATION DES STRUCTURES JSON
+# =============================================================
+
 def validate_report_structures(
     loaded: dict,
 ) -> list[str]:
@@ -375,6 +388,7 @@ def validate_report_structures(
         "operator_terms": (
             "transition_count",
             "parameters",
+            "transitions",
         ),
         "current_identity": (
             "current",
@@ -392,6 +406,12 @@ def validate_report_structures(
 
     for name, required_keys in expected.items():
 
+        if name not in loaded:
+            problems.append(
+                f"{name} : rapport non chargé."
+            )
+            continue
+
         report = loaded[name]["report"]
 
         for key in required_keys:
@@ -405,24 +425,37 @@ def validate_report_structures(
                 problems.append(
                     "grid_refinement : runs doit être une liste."
                 )
+            elif not report["runs"]:
+                problems.append(
+                    "grid_refinement : liste runs vide."
+                )
 
         elif name == "representability":
             if not isinstance(report.get("results"), list):
                 problems.append(
                     "representability : results doit être une liste."
                 )
+            elif not report["results"]:
+                problems.append(
+                    "representability : liste results vide."
+                )
+
+        elif name == "operator_terms":
+            if not isinstance(report.get("transitions"), list):
+                problems.append(
+                    "operator_terms : transitions doit être une liste."
+                )
 
         elif name in (
-            "operator_terms",
             "current_identity",
             "initial_current",
         ):
             if not isinstance(
-                report.get("parameters"),
+                report.get("current"),
                 dict,
             ):
                 problems.append(
-                    f"{name} : paramètres invalides."
+                    f"{name} : objet current invalide."
                 )
 
         elif name == "initial_boundary":
@@ -431,24 +464,12 @@ def validate_report_structures(
                     "initial_boundary : cases doit être un dictionnaire."
                 )
 
-    if not get_records(
-        loaded["representability"]["report"],
-        "results",
-    ):
-        problems.append(
-            "representability : aucun résultat exploitable."
-        )
-
-    if not get_records(
-        loaded["grid_refinement"]["report"],
-        "runs",
-    ):
-        problems.append(
-            "grid_refinement : aucun calcul exploitable."
-        )
-
     return problems
 
+
+# =============================================================
+# GÉNÉRATION DU DOCUMENT MARKDOWN
+# =============================================================
 
 def build_document(
     loaded: dict,
@@ -469,7 +490,7 @@ def build_document(
         add()
 
     # ---------------------------------------------------------
-    # Introduction
+    # 1. Introduction
     # ---------------------------------------------------------
 
     add(
@@ -515,7 +536,7 @@ def build_document(
     add()
 
     # ---------------------------------------------------------
-    # Inventaire
+    # 2. Inventaire
     # ---------------------------------------------------------
 
     section("2. Inventaire et provenance")
@@ -557,7 +578,7 @@ def build_document(
     add()
 
     # ---------------------------------------------------------
-    # Configuration
+    # 3. Configuration
     # ---------------------------------------------------------
 
     initial_report = loaded["initial_current"]["report"]
@@ -591,7 +612,7 @@ def build_document(
     add()
 
     # ---------------------------------------------------------
-    # Raffinement du maillage
+    # 4. Raffinement du maillage
     # ---------------------------------------------------------
 
     grid = loaded["grid_refinement"]["report"]
@@ -649,14 +670,18 @@ def build_document(
             abs(value)
             for item in differences
             if isinstance(item, dict)
-            and (value := as_float(item.get("delta_r_star"))) is not None
+            and (
+                value := as_float(item.get("delta_r_star"))
+            ) is not None
         ]
 
         delta_log = [
             abs(value)
             for item in differences
             if isinstance(item, dict)
-            and (value := as_float(item.get("delta_log10_eps"))) is not None
+            and (
+                value := as_float(item.get("delta_log10_eps"))
+            ) is not None
         ]
 
         if not delta_r or not delta_log:
@@ -770,7 +795,7 @@ def build_document(
     add()
 
     # ---------------------------------------------------------
-    # Représentabilité
+    # 5. Représentabilité radiale
     # ---------------------------------------------------------
 
     representability = loaded["representability"]["report"]
@@ -830,55 +855,139 @@ def build_document(
     add(r"\[\Delta=-\epsilon_-\epsilon_+.\]")
     add()
 
+    # ---------------------------------------------------------
+    # CLASSIFICATION CROISÉE DES TRANSITIONS
+    #
+    # La source de classification est operator_terms.
+    # Le rapport representability fournit les indicateurs
+    # plateau_bracket et touches_nonrepresentable_zone.
+    #
+    # On distingue explicitement :
+    # - plateau de r avant la zone non représentable ;
+    # - transition qui touche la zone non représentable.
+    # ---------------------------------------------------------
+
+    operator_report = loaded[
+        "operator_terms"
+    ]["report"]
+
+    operator_transitions = operator_report.get(
+        "transitions",
+        [],
+    )
+
+    operator_by_number = {
+        str(record.get("number")): record
+        for record in operator_transitions
+        if isinstance(record, dict)
+    }
+
+    classification_labels = {
+        "plateau_r_avant_zone_non_representable":
+            "Plateau de r avant zone non représentable",
+
+        "zone_non_representable":
+            "Zone non représentable",
+    }
+
     if rep_records:
+
         final_record = rep_records[-1]
-        transitions = final_record.get("transitions", [])
+        transitions = final_record.get(
+            "transitions",
+            [],
+        )
 
         if isinstance(transitions, list) and transitions:
+
             add(
-                "### Transitions de la résolution la plus élevée"
+                "### Classification détaillée des transitions "
+                "à la résolution la plus élevée"
             )
             add()
 
             transition_rows = []
 
-            for index, item in enumerate(transitions, start=1):
+            for index, item in enumerate(
+                transitions,
+                start=1,
+            ):
+
                 if not isinstance(item, dict):
                     continue
 
-                sign_before = get_value(
+                number = get_value(
                     item,
-                    "sign_before",
-                    default="?",
+                    "number",
+                    default=index,
                 )
 
-                sign_after = get_value(
-                    item,
-                    "sign_after",
-                    default="?",
+                operator_record = operator_by_number.get(
+                    str(number),
+                    {},
                 )
 
-                zone = get_value(
-                    item,
-                    "zone",
-                    "classification",
-                    default="—",
-                )
-
-                plateau = get_value(
+                # Plateau numérique de r :
+                # indicateur provenant de l'audit représentabilité.
+                plateau_value = get_value(
                     item,
                     "plateau_bracket",
-                    "on_r_plateau",
-                    default="—",
+                    default=operator_record.get(
+                        "plateau_bracket"
+                    ),
                 )
 
+                plateau = plateau_value is True
+
+                # Contact avec la zone non représentable :
+                # indicateur distinct du plateau.
+                touches_value = get_value(
+                    item,
+                    "touches_nonrepresentable_zone",
+                    default=operator_record.get(
+                        "touches_nonrepresentable_zone"
+                    ),
+                )
+
+                touches = touches_value is True
+
+                # Classification de l'audit indépendant operator_terms.
+                operator_classification = operator_record.get(
+                    "classification"
+                )
+
+                if operator_classification:
+                    classification = classification_labels.get(
+                        operator_classification,
+                        operator_classification.replace("_", " "),
+                    )
+
+                elif touches:
+                    classification = "Zone non représentable"
+
+                elif plateau:
+                    classification = (
+                        "Plateau de r avant zone non représentable"
+                    )
+
+                else:
+                    classification = (
+                        "Hors plateau, sans contact "
+                        "avec la zone non représentable"
+                    )
+
                 transition_rows.append([
-                    get_value(item, "number", default=index),
-                    f"{sign_before} → {sign_after}",
+                    number,
+                    (
+                        str(get_value(item, "sign_before", "?"))
+                        + " → "
+                        + str(get_value(item, "sign_after", "?"))
+                    ),
                     fmt(item.get("log10_eps_minus")),
                     fmt(item.get("r_star")),
-                    zone,
-                    plateau,
+                    "Oui" if plateau else "Non",
+                    "Oui" if touches else "Non",
+                    classification,
                 ])
 
             add(markdown_table(
@@ -887,8 +996,9 @@ def build_document(
                     "Changement de signe",
                     "log10(epsilon-)",
                     "r*",
-                    "Zone",
-                    "Plateau",
+                    "Plateau de r",
+                    "Contact zone non représentable",
+                    "Classification opérateur",
                 ],
                 transition_rows,
             ))
@@ -904,7 +1014,7 @@ def build_document(
     add()
 
     # ---------------------------------------------------------
-    # Opérateur radial
+    # 6. Opérateur radial
     # ---------------------------------------------------------
 
     operator = loaded["operator_terms"]["report"]
@@ -960,7 +1070,7 @@ def build_document(
     add()
 
     # ---------------------------------------------------------
-    # Identité du courant
+    # 7. Identité et conservation du courant
     # ---------------------------------------------------------
 
     current_report = loaded["current_identity"]["report"]
@@ -1008,15 +1118,16 @@ def build_document(
 
     add(
         "**Anomalie de métadonnées :** le champ `r_plateau` "
-        "du rapport historique de cet audit ne classifie pas "
-        "correctement l'égalité des rayons adjacents. Il ne doit "
-        "pas être utilisé seul pour déterminer les transitions "
-        "situées sur un plateau."
+        "du rapport historique de cet audit ne doit pas être "
+        "utilisé seul pour déterminer la classification des "
+        "transitions sur plateau. Les audits distincts de "
+        "représentabilité et de termes de l'opérateur fournissent "
+        "les indicateurs croisés utilisés dans la section 5."
     )
     add()
 
     # ---------------------------------------------------------
-    # Courant initial
+    # 8. Courant initial analytique
     # ---------------------------------------------------------
 
     initial_report = loaded["initial_current"]["report"]
@@ -1077,15 +1188,14 @@ def build_document(
 
     add(
         "Cet audit fournit une comparaison avec un courant "
-        "initial analytique. Il doit être privilégié pour "
-        "l'interprétation des classifications détaillées "
-        "de plateau lorsque le rapport historique d'identité "
-        "du courant est concerné."
+        "initial analytique. Il complète les vérifications "
+        "de conservation du courant et les classifications "
+        "détaillées des transitions."
     )
     add()
 
     # ---------------------------------------------------------
-    # Frontière initiale
+    # 9. Sensibilité à la frontière initiale
     # ---------------------------------------------------------
 
     boundary = loaded["initial_boundary"]["report"]
@@ -1117,367 +1227,9 @@ def build_document(
             boundary_rows.append([
                 start,
                 case.get("points", "—"),
-                len(transitions) if isinstance(transitions, list) else "—",
-                fmt_exp(case.get("current_relative_max_drift")),
-                fmt(profile.get("relative_median")),
-                fmt(profile.get("relative_p95")),
-                fmt(profile.get("rms_difference_normalized")),
-            ])
-
-    if boundary_rows:
-        add(markdown_table(
-            [
-                "Départ r*",
-                "Points",
-                "Transitions",
-                "Dérive relative du courant",
-                "Écart médian relatif",
-                "Écart p95 relatif",
-                "RMS normalisé",
-            ],
-            boundary_rows,
-        ))
-        add()
-
-    boundary_parameters = boundary.get(
-        "parameters",
-        {},
-    )
-
-    common_interval = boundary_parameters.get(
-        "common_interval",
-    )
-
-    if isinstance(common_interval, list) and len(common_interval) >= 2:
-        add(
-            "Intervalle commun de comparaison : "
-            f"{common_interval[0]} à {common_interval[1]}."
-        )
-        add()
-
-    add(
-        "Cette expérience étudie la sensibilité aux conditions "
-        "imposées à une frontière initiale située à distance finie. "
-        "Elle ne démontre pas à elle seule une condition "
-        "asymptotique exacte."
-    )
-    add()
-
-    # ---------------------------------------------------------
-    # Conclusions
-    # ---------------------------------------------------------
-
-    section("10. Conclusions numériques")
-
-    add(
-        "Les six audits documentent plusieurs propriétés "
-        "numériques de la configuration de référence."
-    )
-    add()
-
-    add(
-        f"1. Le raffinement du maillage comprend "
-        f"{len(grid_runs)} résolutions distinctes."
-    )
-
-    add(
-        f"2. L'audit de représentabilité comprend "
-        f"{len(rep_records)} résolutions distinctes."
-    )
-
-    add(
-        "3. Les positions des transitions sont comparées "
-        "entre les résolutions de la campagne de raffinement."
-    )
-
-    add(
-        "4. La perte de distinction numérique de r est "
-        "documentée séparément de l'évolution de la coordonnée z."
-    )
-
-    add(
-        "5. Le calcul de Delta utilise les offsets afin "
-        "d'éviter une soustraction directe de rayons devenus "
-        "indistinguables en float64."
-    )
-
-    add(
-        "6. La conservation du courant est examinée dans "
-        "l'audit d'identité et dans l'audit de courant initial."
-    )
-
-    add(
-        "7. La sensibilité à la frontière initiale est "
-        "étudiée pour trois positions de départ."
-    )
-
-    add()
-
-    # ---------------------------------------------------------
-    # Limites scientifiques
-    # ---------------------------------------------------------
-
-    section("11. Limites scientifiques")
-
-    add(
-        "La dérivation physique de W, la définition complète "
-        "du champ, la transformation radiale et l'opérateur "
-        "retenu nécessitent une validation indépendante."
-    )
-    add()
-
-    add(
-        "Les transitions 7 et 8 se situent dans la région "
-        "où r n'est plus représentable distinctement en float64. "
-        "Leur stabilité dans d'autres coordonnées ne suffit "
-        "pas à valider indépendamment l'opérateur radial."
-    )
-    add()
-
-    add(
-        "Une formulation de l'opérateur directement en "
-        "coordonnée logarithmique z reste à dériver et à "
-        "comparer au calcul actuel."
-    )
-    add()
-
-    add(
-        "Une seule configuration de spin, de fréquence et "
-        "de mode est documentée ici. Les transitions observées "
-        "ne constituent pas une loi universelle démontrée."
-    )
-    add()
-
-    add(
-        "La reconstruction numérique de Q à partir de ses "
-        "propres termes n'est pas un test indépendant de "
-        "sa validité physique."
-    )
-    add()
-
-    # ---------------------------------------------------------
-    # Anomalies
-    # ---------------------------------------------------------
-
-    section("12. Anomalies et précautions de lecture")
-
-    add(
-        "Le rapport agrégé de représentabilité contient "
-        "une incohérence dans le compteur des transitions "
-        "avant la zone non représentable."
-    )
-    add()
-
-    add(
-        "Le rapport historique de l'identité du courant "
-        "comporte une classification erronée dans le champ "
-        "`r_plateau`. Les classifications détaillées des "
-        "audits distincts doivent être utilisées avec prudence."
-    )
-    add()
-
-    add(
-        "Les scripts d'audit ont des versions locales dont "
-        "les empreintes SHA-256 diffèrent de celles des scripts "
-        "de l'archive initiale. Le présent générateur inventorie "
-        "les versions effectivement présentes dans le dépôt."
-    )
-    add()
-
-    # ---------------------------------------------------------
-    # Statut final
-    # ---------------------------------------------------------
-
-    section("13. Statut final")
-
-    scientific_validation = grid.get(
-        "scientific_validation"
-    )
-
-    if scientific_validation is False:
-        add(
-            "**Le rapport de raffinement indique explicitement "
-            "`scientific_validation: false`.**"
-        )
-        add()
-
-    add(
-        "**Reproductibilité numérique exploratoire étayée "
-        "pour une configuration Kerr de référence.**"
-    )
-    add()
-
-    add(
-        "Les résultats soutiennent la stabilité numérique "
-        "de plusieurs propriétés dans les campagnes effectuées. "
-        "La limite de représentabilité de r, le conditionnement "
-        "de l'opérateur et sa validité physique indépendante "
-        "restent à examiner."
-    )
-    add()
-
-    add(
-        "Ce dossier ne constitue ni une validation physique "
-        "de Q, ni une loi asymptotique universelle, ni une "
-        "validation TRL 4."
-    )
-    add()
-
-    add("---")
-    add()
-
-    add(
-        "*Document généré automatiquement par "
-        "`experiments/cauchy_validation/"
-        "build_cauchy_numerical_validation.py`.*"
-    )
-
-    return "\n".join(parts) + "\n"
-
-
-def main() -> int:
-
-    parser = argparse.ArgumentParser(
-        description=(
-            "Génère la synthèse numérique Cauchy/Kerr "
-            "à partir des six audits."
-        )
-    )
-
-    parser.add_argument(
-        "--output",
-        type=Path,
-        default=None,
-        help="Chemin du Markdown produit.",
-    )
-
-    parser.add_argument(
-        "--overwrite",
-        action="store_true",
-        help="Autorise le remplacement du fichier de sortie.",
-    )
-
-    parser.add_argument(
-        "--check-only",
-        action="store_true",
-        help="Contrôle les sources sans produire de Markdown.",
-    )
-
-    args = parser.parse_args()
-
-    root = Path(__file__).resolve().parents[2]
-
-    loaded, inventory, problems = build_dataset_inventory(root)
-
-    problems.extend(
-        validate_report_structures(loaded)
-    )
-
-    print("=== INVENTAIRE DES SIX AUDITS ===")
-    print(f"Rapports chargés : {len(loaded)} / 6")
-    print(f"Fichiers inventoriés : {len(inventory)}")
-
-    if problems:
-        print()
-
-        for problem in problems:
-            print("[ERREUR]", problem, file=sys.stderr)
-
-        print()
-        print("OPÉRATION ANNULÉE.")
-        return 2
-
-    for key, item in loaded.items():
-        print(
-            f"[OK] {key} — "
-            f"{item['csv_info']['rows']} lignes CSV — "
-            f"JSON et CSV valides"
-        )
-
-    if args.check_only:
-        print()
-        print("CONTRÔLE TERMINÉ : aucune sortie produite.")
-        return 0
-
-    output = args.output
-
-    if output is None:
-        output = root / OUTPUT_RELATIVE
-
-    elif not output.is_absolute():
-        output = root / output
-
-    output = output.resolve()
-
-    if output.exists() and not args.overwrite:
-        print()
-        print(
-            f"Destination déjà existante : {output}",
-            file=sys.stderr,
-        )
-        print(
-            "Utiliser un autre nom avec --output pour créer "
-            "un aperçu sans écraser le document existant.",
-            file=sys.stderr,
-        )
-        print(
-            "Ne pas utiliser --overwrite avant vérification.",
-            file=sys.stderr,
-        )
-        return 3
-
-    document = build_document(
-        loaded,
-        inventory,
-    )
-
-    try:
-        output.parent.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
-
-        temporary = output.with_name(
-            output.name + ".tmp"
-        )
-
-        with temporary.open(
-            "x",
-            encoding="utf-8",
-            newline="\n",
-        ) as handle:
-            handle.write(document)
-            handle.flush()
-
-        temporary.replace(output)
-
-    except FileExistsError:
-        print(
-            "Fichier temporaire déjà présent. "
-            "Aucun remplacement effectué.",
-            file=sys.stderr,
-        )
-        return 4
-
-    except OSError as exc:
-        print(
-            f"Erreur d'écriture : {exc}",
-            file=sys.stderr,
-        )
-        return 5
-
-    print()
-    print("=== SYNTHÈSE GÉNÉRÉE ===")
-    print("Fichier :", output)
-    print("Caractères :", len(document))
-    print("SHA-256 :", sha256_file(output))
-    print("Audits utilisés :", len(loaded))
-    print("Rapports JSON lus :", len(loaded))
-    print("CSV contrôlés :", len(loaded))
-    print("GÉNÉRATION TERMINÉE")
-
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+                (
+                    len(transitions)
+                    if isinstance(transitions, list)
+                    else "—"
+                ),
+               
